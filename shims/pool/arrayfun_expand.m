@@ -50,12 +50,15 @@ N_total = prod(full_sz);
 
 % 2. Small tensor fast path (fits directly in L2 cache: <= 32,768 elements = 256 KB)
 TILE_TARGET = 32768;
+is_matlab_cpu = (exist('OCTAVE_VERSION', 'builtin') == 0);
 if N_total <= TILE_TARGET
     ones_full = ones(full_sz);
     exp_args  = varargin;
     for i = 1:n_inputs
         if is_arr(i)
             exp_args{i} = bsxfun(@times, varargin{i}, ones_full);
+        elseif is_matlab_cpu && (isnumeric(varargin{i}) || islogical(varargin{i})) && isscalar(varargin{i})
+            exp_args{i} = repmat(varargin{i}, full_sz);
         end
     end
     varargout = cell(1, n_outs);
@@ -143,6 +146,8 @@ for c0 = 1:tile_cols:N_outer
                 end
                 t_args{i} = bsxfun(@times, sub_arr, ones_tile);
             end
+        elseif is_matlab_cpu && (isnumeric(varargin{i}) || islogical(varargin{i})) && isscalar(varargin{i})
+            t_args{i} = repmat(varargin{i}, tile_sz);
         end
     end
 
