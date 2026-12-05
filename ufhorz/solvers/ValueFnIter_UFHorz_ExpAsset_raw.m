@@ -48,7 +48,8 @@ if exist('OCTAVE_VERSION', 'builtin') ~= 0 && exist('vfi_pool', 'file') ~= 0 ...
         && (~isfield(vfoptions, 'in_worker') || ~vfoptions.in_worker)
     pool_st = vfi_pool('status');
 end
-use_pool = pool_st.active && pool_st.ncores > 1 && (N_a1 * N_bothz > 1) && ~ez_flag && qh_mode == 0 && e_mode == 0;
+has_pi_az = isfield(vfoptions, 'pi_semiz_az') && ~isempty(vfoptions.pi_semiz_az);
+use_pool = pool_st.active && pool_st.ncores > 1 && (N_a1 * N_bothz > 1) && ~ez_flag && qh_mode == 0 && e_mode == 0 && ~has_pi_az;
 
 if use_pool
     persistent next_ctx_seq
@@ -179,20 +180,28 @@ for j = N_j:-1:1
         end
 
         if has_ev_term
-            if has_cont && has_bothz
-                if has_semiz
-                    if Dims.has_z
-                        pi_bz = kron(pi_z_J(:,:,j), vfoptions.pi_semiz_J(:,:,d_outer_c,j));
+            if has_cont && has_bothz && has_pi_az && ~ez_flag && (Dims.exp_flag == 0 || Dims.exp_flag == 1) && length(n_a2) == 1
+                j_pz = min(j, size(pi_z_J, 3));
+                j_ps = min(j, size(vfoptions.pi_semiz_az, 6));
+                d_ps = min(d_outer_c, size(vfoptions.pi_semiz_az, 5));
+                DiscountedEV = precalc_ev_az_exp_local(EVpre_flat, df, pi_z_J(:, :, j_pz), ...
+                    vfoptions.pi_semiz_az(:, :, :, :, d_ps, j_ps), ExpAsset_J, Dims);
+            else
+                if has_cont && has_bothz
+                    if has_semiz
+                        if Dims.has_z
+                            pi_bz = kron(pi_z_J(:,:,min(j, size(pi_z_J,3))), vfoptions.pi_semiz_J(:,:,d_outer_c,min(j, size(vfoptions.pi_semiz_J,4))));
+                        else
+                            pi_bz = vfoptions.pi_semiz_J(:,:,d_outer_c,min(j, size(vfoptions.pi_semiz_J,4)));
+                        end
                     else
-                        pi_bz = vfoptions.pi_semiz_J(:,:,d_outer_c,j);
+                        pi_bz = pi_z_J(:,:,min(j, size(pi_z_J,3)));
                     end
                 else
-                    pi_bz = pi_z_J(:,:,j);
+                    pi_bz = 1;
                 end
-            else
-                pi_bz = 1;
+                DiscountedEV = precalc_ev_local(EVpre_flat, df, pi_bz, N_e_interp, ExpAsset_J, Dims, vfoptions, j, WG_j, use_pool);
             end
-            DiscountedEV = precalc_ev_local(EVpre_flat, df, pi_bz, N_e_interp, ExpAsset_J, Dims, vfoptions, j, WG_j, use_pool);
         end
 
         % --- GNU OCTAVE PERSISTENT WORKER POOL FAST-PATH (2D (a1_cur, z) BALANCED ACROSS ALL CORES) ---
@@ -578,4 +587,65 @@ else
 end
 
 
+end
+
+function DiscountedEV = precalc_ev_az_exp_local(EVpre_flat, df, pi_z_j, pi_az_dj, ExpAsset_J, Dims)
+% State-contingent semi-exogenous EV contraction for 1-ExpAsset models via pure implicit .* broadcasting.
+% pi_az_dj : [N_a1, N_sz, N_sz_next, N_z] conditioned on next-period standard asset a1' and (sz, z).
+N_a1 = Dims.N_a1; N_a2 = Dims.N_a2; N_sz = Dims.N_semiz; N_z = max(1, Dims.N_z);
+N_bothz = Dims.N_bothz; N_d1 = Dims.N_d1; N_d2 = Dims.N_d2; N_d_inner = Dims.N_d_inner;
+
+a2p_idx_base    = ExpAsset_J.a2primeIndex; % [N_d_exp, N_a2_exp]
+a2p_weight_base = ExpAsset_J.a2primeProbs;
+N_d_exp  = size(a2p_idx_base, 1);
+N_a2_exp = size(a2p_idx_base, 2);
+
+EV_val   = reshape(EVpre_flat, [N_a1 * N_a2, N_sz, N_z]);
+EVinf    = (EV_val == -Inf);
+EV_clean = EV_val;
+EV_clean(EVinf) = 0;
+
+if Dims.has_z
+    EV_z = reshape(reshape(EV_clean, [N_a1 * N_a2 * N_sz, N_z]) * pi_z_j', [N_a1, N_a2, 1, N_sz, N_z]);
+    has_inf = any(EVinf(:));
+    if has_inf
+        INF_z = (reshape(double(EVinf), [N_a1 * N_a2 * N_sz, N_z]) * double(pi_z_j' > 0)) > 0;
+        INF_z = reshape(INF_z, [N_a1, N_a2, 1, N_sz, N_z]);
+    end
+else
+    EV_z = reshape(EV_clean, [N_a1, N_a2, 1, N_sz, 1]);
+    has_inf = any(EVinf(:));
+    if has_inf
+        INF_z = reshape(EVinf, [N_a1, N_a2, 1, N_sz, 1]);
+    end
+end
+
+% Contract sz' along dim 4 via implicit .* with pi_az_dj ([N_a1, 1, N_sz, N_sz_next, N_z]):
+pi_dev = reshape(vfi_gpu(pi_az_dj), [N_a1, 1, N_sz, N_sz, N_z]);
+EV_sz  = sum(EV_z .* pi_dev, 4); % [N_a1, N_a2, N_sz, 1, N_z]
+if has_inf
+    bad_sz = sum(double(INF_z) .* double(pi_dev > 0), 4) > 0;
+    EV_sz(bad_sz) = -Inf;
+end
+EV_flat = reshape(EV_sz, [N_a1 * N_a2, N_bothz]);
+
+% Linear interpolation along a2' using implicit index broadcasting (zero repelem):
+a1_col  = reshape(vfi_gpu(1:1:N_a1), [1, N_a1, 1]);
+idx_lo  = a1_col + N_a1 * reshape(a2p_idx_base - 1, [N_d_exp, 1, N_a2_exp]);
+idx_hi  = a1_col + N_a1 * reshape(a2p_idx_base,     [N_d_exp, 1, N_a2_exp]);
+Vlower  = reshape(EV_flat(idx_lo(:), :), [N_d_exp, N_a1, N_a2_exp, N_bothz]);
+Vupper  = reshape(EV_flat(idx_hi(:), :), [N_d_exp, N_a1, N_a2_exp, N_bothz]);
+prob_w  = reshape(a2p_weight_base, [N_d_exp, 1, N_a2_exp, 1]);
+
+EV_u = prob_w .* Vlower + (1 - prob_w) .* Vupper;
+same_v = (Vlower == Vupper);
+if any(same_v(:))
+    EV_u(same_v) = Vupper(same_v);
+end
+
+EV_coarse = reshape(EV_u, [1, N_d_exp, N_a1, 1, N_a2_exp, N_bothz, 1]);
+if N_d_exp == 1 && N_d2 > 1;  EV_coarse = repmat(EV_coarse, [1, N_d2, 1, 1, 1, 1, 1]); end
+if N_a2_exp == 1 && N_a2 > 1; EV_coarse = repmat(EV_coarse, [1, 1, 1, 1, N_a2, 1, 1]); end
+if N_d1 > 1;                  EV_coarse = repmat(EV_coarse, [N_d1, 1, 1, 1, 1, 1, 1]); end
+DiscountedEV = df * reshape(EV_coarse, [N_d_inner, N_a1, 1, N_a2, N_bothz, 1]);
 end

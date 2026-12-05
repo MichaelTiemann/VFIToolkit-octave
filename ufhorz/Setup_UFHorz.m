@@ -70,10 +70,47 @@ if Dims.risky_flag
     Dims.N_d_inner = Dims.N_d13;
     Dims.N_d_outer = Dims.N_d4;
 elseif Dims.exp_flag > 0
+    l_a2_auto = 1;
+    if isfield(vfoptions, 'l_a2') && vfoptions.l_a2 >= 1; l_a2_auto = vfoptions.l_a2; end
+    if ~isfield(vfoptions, 'n_a1') || ~isfield(vfoptions, 'n_a2')
+        if length(n_a) > l_a2_auto
+            vfoptions.n_a1 = n_a(1:end-l_a2_auto);
+        else
+            vfoptions.n_a1 = 0;
+        end
+        vfoptions.n_a2 = n_a(end-l_a2_auto+1:end);
+    end
     Dims.n_a1 = vfoptions.n_a1;
     Dims.n_a2 = vfoptions.n_a2;
     Dims.N_a1 = max(prod(Dims.n_a1), 1);
     Dims.N_a2 = max(prod(Dims.n_a2), 1);
+
+    if ~isfield(vfoptions, 'n_d1') || ~isfield(vfoptions, 'n_d2')
+        l_d2_auto = 1;
+        if isfield(vfoptions, 'l_dexperienceasset') && vfoptions.l_dexperienceasset >= 1
+            l_d2_auto = vfoptions.l_dexperienceasset;
+        end
+        l_d3_auto = 0;
+        if Dims.has_semiz
+            l_d3_auto = 1;
+            if isfield(vfoptions, 'l_dsemiz'); l_d3_auto = vfoptions.l_dsemiz; end
+        end
+        l_d1_auto = length(n_d) - l_d2_auto - l_d3_auto;
+        if l_d1_auto > 0
+            vfoptions.n_d1 = n_d(1:l_d1_auto);
+        else
+            vfoptions.n_d1 = 0;
+        end
+        vfoptions.n_d2 = n_d(max(1, l_d1_auto)+ (l_d1_auto > 0) : length(n_d) - l_d3_auto);
+        if l_d1_auto <= 0
+            vfoptions.n_d2 = n_d(1 : length(n_d) - l_d3_auto);
+        end
+        if l_d3_auto > 0
+            vfoptions.n_d3 = n_d(end - l_d3_auto + 1 : end);
+        else
+            vfoptions.n_d3 = 0;
+        end
+    end
 
     Dims.n_d1 = vfoptions.n_d1;
     Dims.n_d2 = vfoptions.n_d2;

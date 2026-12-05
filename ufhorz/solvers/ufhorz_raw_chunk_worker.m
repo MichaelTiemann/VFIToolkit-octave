@@ -60,7 +60,7 @@ if nargin <= 12
 
     % Adaptive Ryzen L2/L3 cache tile (~2 MB max per core)
     denom_pts = max(1, N_d_inner * N_a * max(1, N_e_slice));
-    blk_sz    = max(1, min(N_a, floor(262144 / denom_pts)));
+    blk_sz    = max(1, min(N_a, floor(4194304 / denom_pts)));
 
     z_first = floor((col_start - 1) / N_a) + 1;
     z_last  = floor((col_end   - 1) / N_a) + 1;
@@ -133,7 +133,7 @@ ap_cells = {};
 for i = 1:size(a_gridvals, 2); ap_cells{end+1} = shiftdim(a_gridvals(:, i), -1); end
 
 denom_pts = max(1, N_d_inner * N_a * max(1, N_e_slice));
-blk_sz    = max(1, min(N_a, floor(262144 / denom_pts)));
+blk_sz    = max(1, min(N_a, floor(4194304 / denom_pts)));
 
 for k = 1:K_z
     bz_cells = {};

@@ -34,7 +34,8 @@ if exist('OCTAVE_VERSION', 'builtin') ~= 0 && exist('vfi_pool', 'file') ~= 0 ...
         && (~isfield(vfoptions, 'in_worker') || ~vfoptions.in_worker)
     pool_st = vfi_pool('status');
 end
-use_pool = pool_st.active && pool_st.ncores > 1 && (N_a * max(1, N_bothz) > 1) && ~ez_flag && qh_mode == 0 && e_mode == 0;
+has_pi_az = isfield(vfoptions, 'pi_semiz_az') && ~isempty(vfoptions.pi_semiz_az);
+use_pool = pool_st.active && pool_st.ncores > 1 && (N_a * max(1, N_bothz) > 1) && ~ez_flag && qh_mode == 0 && e_mode == 0 && ~has_pi_az;
 
 if use_pool
     persistent next_raw_ctx_seq
@@ -157,20 +158,28 @@ for j = N_j:-1:1
         end
 
         if has_ev_term
-            if has_cont && has_bothz
-                if has_semiz
-                    if Dims.N_z > 0
-                        pi_bz = kron(pi_z_J(:,:,min(j, size(pi_z_J,3))), vfoptions.pi_semiz_J(:,:,d_outer_c,min(j, size(vfoptions.pi_semiz_J,4))));
+            if has_cont && has_bothz && has_pi_az && ~ez_flag
+                j_pz = min(j, size(pi_z_J, 3));
+                j_ps = min(j, size(vfoptions.pi_semiz_az, 6));
+                d_ps = min(d_outer_c, size(vfoptions.pi_semiz_az, 5));
+                DiscountedEV = precalc_ev_az_raw_local(EVpre_flat, df, pi_z_J(:, :, j_pz), ...
+                    vfoptions.pi_semiz_az(:, :, :, :, d_ps, j_ps), N_a, N_semiz, Dims.N_z, N_bothz);
+            else
+                if has_cont && has_bothz
+                    if has_semiz
+                        if Dims.N_z > 0
+                            pi_bz = kron(pi_z_J(:,:,min(j, size(pi_z_J,3))), vfoptions.pi_semiz_J(:,:,d_outer_c,min(j, size(vfoptions.pi_semiz_J,4))));
+                        else
+                            pi_bz = vfoptions.pi_semiz_J(:,:,d_outer_c,min(j, size(vfoptions.pi_semiz_J,4)));
+                        end
                     else
-                        pi_bz = vfoptions.pi_semiz_J(:,:,d_outer_c,min(j, size(vfoptions.pi_semiz_J,4)));
+                        pi_bz = pi_z_J(:,:,min(j, size(pi_z_J,3)));
                     end
                 else
-                    pi_bz = pi_z_J(:,:,min(j, size(pi_z_J,3)));
+                    pi_bz = 1;
                 end
-            else
-                pi_bz = 1;
+                DiscountedEV = precalc_ev_local(EVpre_flat, df, pi_bz, N_a, N_bothz, j, Dims, WG_j);
             end
-            DiscountedEV = precalc_ev_local(EVpre_flat, df, pi_bz, N_a, N_bothz, j, Dims, WG_j);
         end
 
         % --- GNU OCTAVE PERSISTENT WORKER POOL FAST-PATH (2D (a_cur, z) BALANCED ACROSS ALL CORES) ---
@@ -432,4 +441,40 @@ else
 end
 
 
+end
+
+function DiscountedEV = precalc_ev_az_raw_local(EVpre_flat, df, pi_z_j, pi_az_dj, N_a, N_sz, N_z, N_bothz)
+% State-contingent semi-exogenous EV contraction via pure implicit .* broadcasting (zero repelem).
+% EVpre_flat : [N_a, N_sz * N_z] evaluated at (a', sz', z')
+% pi_az_dj   : [N_a, N_sz, N_sz_next, N_z] evaluated at (a', sz, sz', z)
+N_z_eff = max(1, N_z);
+EV_3d   = reshape(EVpre_flat, [N_a, N_sz, N_z_eff]);
+EVinf   = (EV_3d == -Inf);
+EV_clean = EV_3d;
+EV_clean(EVinf) = 0;
+
+if N_z > 0
+    % Contract z' first across [N_a * N_sz, N_z] * pi_z_j' -> [N_a, 1, N_sz_next, N_z]
+    EV_z = reshape(reshape(EV_clean, [N_a * N_sz, N_z]) * pi_z_j', [N_a, 1, N_sz, N_z]);
+    has_inf_z = any(EVinf(:));
+    if has_inf_z
+        INF_z = (reshape(double(EVinf), [N_a * N_sz, N_z]) * double(pi_z_j' > 0)) > 0;
+        INF_z = reshape(INF_z, [N_a, 1, N_sz, N_z]);
+    end
+else
+    EV_z = reshape(EV_clean, [N_a, 1, N_sz, 1]);
+    has_inf_z = any(EVinf(:));
+    if has_inf_z
+        INF_z = reshape(EVinf, [N_a, 1, N_sz, 1]);
+    end
+end
+
+% Contract sz' via implicit .* against pi_az_dj ([N_a, N_sz, N_sz_next, N_z]):
+pi_dev = vfi_gpu(pi_az_dj);
+EV_sz  = sum(EV_z .* pi_dev, 3); % [N_a, N_sz, 1, N_z_eff]
+if has_inf_z
+    bad_sz = sum(double(INF_z) .* double(pi_dev > 0), 3) > 0;
+    EV_sz(bad_sz) = -Inf;
+end
+DiscountedEV = df * reshape(EV_sz, [1, N_a, 1, N_bothz, 1]);
 end

@@ -85,7 +85,12 @@ if vfoptions.parallel == 0
     return
 end
 
-%% Prepare grids
+%% Prepare grids (honor parallel <= 1 CPU override cleanly)
+force_cpu_prev = isappdata(0, 'VFI_FORCE_CPU');
+if vfoptions.parallel == 1 && ~force_cpu_prev
+    setappdata(0, 'VFI_FORCE_CPU', true);
+    cleanup_vfi_cpu = onCleanup(@() rmappdata(0, 'VFI_FORCE_CPU'));
+end
 d_grid=vfi_gpu(d_grid);
 a_grid=vfi_gpu(a_grid);
 z_grid=vfi_gpu(z_grid);
@@ -123,7 +128,12 @@ end
 %% Semi-exogenous shock gridvals and pi
 if vfoptions.alreadygridvals_semiexo==0
     if prod(vfoptions.n_semiz)>0
-        vfoptions=SemiExogShockSetup_FHorz(n_d,N_j,d_grid,Parameters,vfoptions,3);
+        if isfield(vfoptions, 'pi_semiz_az') && ~isempty(vfoptions.pi_semiz_az)
+            vfoptions = SemiExogShockSetup_FHorz(n_d, N_j, d_grid, Parameters, vfoptions, 1);
+            vfoptions.pi_semiz_J = [];
+        else
+            vfoptions = SemiExogShockSetup_FHorz(n_d, N_j, d_grid, Parameters, vfoptions, 3);
+        end
     end
 end
 
