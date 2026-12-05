@@ -40,8 +40,18 @@ end
 if ismac()
     if exist(mac_path, 'dir') == 0
         sectors = round(size_mb * 2048); % 512-byte sectors per MB = 2048
-        cmd = sprintf('diskutil erasevolume HFS+ "%s" $(hdiutil attach -nomount ram://%d)', vol_name, sectors);
-        [status, out] = system(cmd);
+        [has_du_img, ~] = system('diskutil image >/dev/null 2>&1');
+        if has_du_img == 0
+            [st_att, raw_dev] = system(sprintf('diskutil image attach --noMount ram://%d', sectors));
+        else
+            [st_att, raw_dev] = system(sprintf('hdiutil attach -nomount ram://%d', sectors));
+        end
+        dev_node = regexp(strtrim(raw_dev), '/dev/disk\d+', 'match', 'once');
+        status   = 1;
+        out      = raw_dev;
+        if st_att == 0 && ~isempty(dev_node)
+            [status, out] = system(sprintf('diskutil erasevolume HFS+ "%s" "%s"', vol_name, dev_node));
+        end
         if status ~= 0 || exist(mac_path, 'dir') == 0
             warning('vfi_ramdisk: could not mount macOS RAM disk (%s); falling back to tempdir.', strtrim(out));
             ram_dir = fullfile(tempdir(), 'vfi_pool');
