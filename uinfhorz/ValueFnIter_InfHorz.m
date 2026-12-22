@@ -22,9 +22,35 @@ N_z = prod(n_z);
 has_d = (N_d > 0);
 has_z = (N_z > 0);
 
-if isfield(vfoptions, 'parallel') && (vfoptions.parallel < 2) && ~isappdata(0, 'VFI_FORCE_CPU')
+persistent has_cuda_uinf
+if isempty(has_cuda_uinf)
+    has_cuda_uinf = (exist('OCTAVE_VERSION', 'builtin') == 0) ...
+        && ~ismac() ...
+        && (exist('gpuDeviceCount', 'file') ~= 0) ...
+        && (gpuDeviceCount > 0);
+end
+
+was_force_cpu   = isappdata(0, 'VFI_FORCE_CPU');
+req_cpu_opt     = isfield(vfoptions, 'parallel') && (vfoptions.parallel < 2);
+N_z_eff         = max(N_z, 1);
+N_choice_est    = max(N_d, 1) * N_a;
+auto_cpu_small  = has_cuda_uinf && ~was_force_cpu && ~req_cpu_opt ...
+    && (N_a * N_z_eff <= 2048) && (N_choice_est * N_a * N_z_eff <= 262144);
+run_cpu_mode    = has_cuda_uinf && (was_force_cpu || req_cpu_opt || auto_cpu_small);
+promote_gpu_out = auto_cpu_small;
+
+if (req_cpu_opt || auto_cpu_small) && ~was_force_cpu
     setappdata(0, 'VFI_FORCE_CPU', true);
-    vfi_cpu_cleanup = onCleanup(@() rmappdata(0, 'VFI_FORCE_CPU'));
+    vfi_cpu_cleanup = onCleanup(@() clear_temp_force_cpu_uinf());
+end
+
+if run_cpu_mode
+    if isa(a_grid, 'gpuArray'), a_grid = gather(a_grid); end
+    if has_d && isa(d_grid, 'gpuArray'), d_grid = gather(d_grid); end
+    if has_z
+        if isa(pi_z, 'gpuArray'),   pi_z   = gather(pi_z);   end
+        if isa(z_grid, 'gpuArray'), z_grid = gather(z_grid); end
+    end
 end
 
 a_grid = vfi_gpu(a_grid(:));
@@ -67,6 +93,10 @@ end
 
 ReturnFnParamsVec = CreateVectorFromParams(Parameters, ReturnFnParamNames);
 beta = prod(CreateVectorFromParams(Parameters, DiscountFactorParamNames));
+if run_cpu_mode
+    if isa(ReturnFnParamsVec, 'gpuArray'), ReturnFnParamsVec = gather(ReturnFnParamsVec); end
+    if isa(beta, 'gpuArray'),              beta              = gather(beta);              end
+end
 
 RM = CreateReturnFnMatrix_UDisc(ReturnFn, spec_n_d, n_a, spec_n_z, 0, d_gridvals, a_grid, z_gridvals, [], ReturnFnParamsVec, 0);
 N_choice = max(N_d, 1) * N_a;
@@ -158,6 +188,11 @@ end
 if vfoptions.outputkron == 1
     V = VKron;
     Policy = PolicyKron;
+    if promote_gpu_out
+        clear_temp_force_cpu_uinf();
+        V = vfi_gpu(V);
+        Policy = vfi_gpu(Policy);
+    end
     return;
 end
 
@@ -199,5 +234,16 @@ else
     end
 end
 
+if promote_gpu_out
+    clear_temp_force_cpu_uinf();
+    V = vfi_gpu(V);
+    Policy = vfi_gpu(Policy);
+end
 
+end
+
+function clear_temp_force_cpu_uinf()
+if isappdata(0, 'VFI_FORCE_CPU')
+    rmappdata(0, 'VFI_FORCE_CPU');
+end
 end
