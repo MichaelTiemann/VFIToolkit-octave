@@ -22,15 +22,21 @@ end
 
 persistent stock_agg_fn
 if isempty(stock_agg_fn)
+    fn_name  = 'EvalFnOnAgentDist_AggVars_InfHorz';
     here_dir = fileparts(mfilename('fullpath'));
-    all_hits = which('EvalFnOnAgentDist_AggVars_InfHorz', '-all');
-    if ischar(all_hits), all_hits = {all_hits}; end
-    for k = 1:numel(all_hits)
-        if isempty(strfind(all_hits{k}, here_dir))
+    path_dirs = strsplit(path(), pathsep());
+    for k = 1:numel(path_dirs)
+        d_k = path_dirs{k};
+        if isempty(d_k) || ~isempty(strfind(d_k, here_dir)) %#ok<STREMP>
+            continue;
+        end
+        cand = fullfile(d_k, [fn_name, '.m']);
+        if exist(cand, 'file') == 2
             cur_d = pwd();
-            cd(fileparts(all_hits{k}));
+            c_obj = onCleanup(@() cd(cur_d));
+            cd(d_k);
             stock_agg_fn = @EvalFnOnAgentDist_AggVars_InfHorz;
-            cd(cur_d);
+            clear c_obj;
             break;
         end
     end

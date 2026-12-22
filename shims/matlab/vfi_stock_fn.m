@@ -40,6 +40,7 @@ end
 
 old_pwd = pwd();
 unwind_protect
+    normalize_relative_loadpath_local();
     cd(target_dir);
     fh = str2func(fn_name);
 unwind_protect_cleanup
@@ -47,4 +48,23 @@ unwind_protect_cleanup
 end_unwind_protect
 
 fn_cache.(fn_name) = fh;
+end
+
+function normalize_relative_loadpath_local()
+p_entries = strsplit(path(), pathsep());
+orig_d = pwd();
+for k = 1:numel(p_entries)
+    pe = p_entries{k};
+    if isempty(pe) || strcmp(pe, '.')
+        continue;
+    end
+    is_abs = (pe(1) == '/') || (pe(1) == '\') || (numel(pe) >= 2 && pe(2) == ':');
+    if ~is_abs
+        abs_pe = fullfile(orig_d, pe);
+        rmpath(pe);
+        if exist(abs_pe, 'dir') == 7
+            addpath(abs_pe);
+        end
+    end
+end
 end
