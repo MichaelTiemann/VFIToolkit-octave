@@ -2,6 +2,12 @@ function varargout=ValueFnIter_Case1_FHorz(n_d,n_a,n_z,N_j,d_grid, a_grid, z_gri
 % Production UFHorz Dispatcher for ValueFnIter_Case1_FHorz.
 % Typically, varargout=[V, Policy]
 
+persistent def_parallel_hw
+if isempty(def_parallel_hw)
+    def_parallel_hw = 1 + double((exist('OCTAVE_VERSION', 'builtin') == 0) ...
+        && ~ismac() && (exist('gpuDeviceCount', 'file') ~= 0) && (gpuDeviceCount > 0));
+end
+
 V=nan;
 Policy=nan;
 
@@ -26,7 +32,7 @@ if exist('vfoptions','var')==0
     vfoptions.n_ambiguity=0;
     vfoptions.n_e=0;
     vfoptions.n_semiz=0;
-    vfoptions.parallel=1 + (gpuDeviceCount > 0);
+    vfoptions.parallel=def_parallel_hw;
     vfoptions.outputkron=0;
     vfoptions.alreadygridvals=0;
     vfoptions.alreadygridvals_semiexo=0;
@@ -55,7 +61,7 @@ else
     if ~isfield(vfoptions,'n_ambiguity'); vfoptions.n_ambiguity=0; end
     if ~isfield(vfoptions,'n_e'); vfoptions.n_e=0; end
     if ~isfield(vfoptions,'n_semiz'); vfoptions.n_semiz=0; end
-    if ~isfield(vfoptions,'parallel'); vfoptions.parallel=1 + (gpuDeviceCount > 0); end
+    if ~isfield(vfoptions,'parallel'); vfoptions.parallel=def_parallel_hw; end
     if ~isfield(vfoptions,'outputkron'); vfoptions.outputkron=0; end
     if ~isfield(vfoptions,'alreadygridvals'); vfoptions.alreadygridvals=0; end
     if ~isfield(vfoptions,'alreadygridvals_semiexo'); vfoptions.alreadygridvals_semiexo=0; end

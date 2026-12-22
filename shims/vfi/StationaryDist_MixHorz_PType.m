@@ -46,6 +46,9 @@ end
 if ~exist('simoptions','var')
     error('You must input simoptions, you can always set simoptions=struct().')
 end
+if ~iscell(PTypeDistParamNames)
+    error('PTypeDistParamNames should be a cell, it is not')
+end
 
 %% Deal with jequaloneDist
 [jequaloneDist,Parameters]=jequaloneDist_PType(jequaloneDist,Parameters,simoptions,n_a,n_z,N_i,Names_i,PTypeDistParamNames);
@@ -119,7 +122,7 @@ for ii=1:N_i
         pi_z_temp=pi_z.(iistr);
     else
         nn=size(pi_z,ndims(pi_z));
-        if nn==N_i
+        if nn==N_i && ndims(pi_z)>=3
             otherdims = repmat({':'},1,ndims(pi_z)-1);
             pi_z_temp=pi_z(otherdims{:},ii);
         else
@@ -184,11 +187,19 @@ for ii=1:N_i
             end
         elseif any(size(Parameters.(FullParamNames{kField}))==N_i) % Check for permanent type in vector/matrix form.
             temp=Parameters.(FullParamNames{kField});
-            [~,ptypedim]=max(size(Parameters.(FullParamNames{kField}))==N_i); % Parameters as vector/matrix can be at most two dimensional, figure out which relates to PType.
-            if ptypedim==1
-                Parameters_temp.(FullParamNames{kField})=temp(ii,:);
-            elseif ptypedim==2
-                Parameters_temp.(FullParamNames{kField})=temp(:,ii);
+            age_names_chk = AgeWeightsParamNames;
+            if isstruct(age_names_chk) && isfield(age_names_chk, iistr)
+                age_names_chk = age_names_chk.(iistr);
+            end
+            is_age_collision = isfinite(N_j_temp) && (N_j_temp == N_i) && isvector(temp) ...
+                && (strcmp(FullParamNames{kField}, 'agej') || (iscell(age_names_chk) && any(strcmp(FullParamNames{kField}, age_names_chk))));
+            if ~is_age_collision
+                [~,ptypedim]=max(size(Parameters.(FullParamNames{kField}))==N_i); % Parameters as vector/matrix can be at most two dimensional, figure out which relates to PType.
+                if ptypedim==1
+                    Parameters_temp.(FullParamNames{kField})=temp(ii,:);
+                elseif ptypedim==2
+                    Parameters_temp.(FullParamNames{kField})=temp(:,ii);
+                end
             end
         end
     end

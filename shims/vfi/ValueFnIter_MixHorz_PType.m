@@ -111,7 +111,7 @@ for ii=1:N_i
         pi_z_temp=pi_z.(iistr);
     else
         nn=size(pi_z,ndims(pi_z));
-        if nn==N_i
+        if nn==N_i && ndims(pi_z)>=3
             otherdims = repmat({':'},1,ndims(pi_z)-1);
             pi_z_temp=pi_z(otherdims{:},ii);
         else

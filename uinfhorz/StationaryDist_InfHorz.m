@@ -12,7 +12,7 @@ l_a = length(n_a);
 
 pol_dbl = double(gather(Policy(:)));
 pi_dbl  = double(gather(pi_z));
-sig_hash = sprintf('INF_%d_%d_%.12g_%.12g', N_a, N_z, sum(pol_dbl .* (1:numel(pol_dbl))'), sum(pi_dbl(:)));
+sig_hash = sprintf('INF_%d_%d_%.12g_%.12g', N_a, N_z, sum(pol_dbl .* (1:numel(pol_dbl))'), sum(pi_dbl(:) .* (1:numel(pi_dbl))'));
 cache_key = strrep(strrep(sig_hash, '.', '_'), '-', 'm');
 cache_key = regexprep(cache_key, '[^A-Za-z0-9_]', '_');
 

@@ -27,7 +27,12 @@ if ~isfield(vfoptions, 'residualasset');            vfoptions.residualasset = 0;
 if ~isfield(vfoptions, 'n_ambiguity');              vfoptions.n_ambiguity = 0; end
 if ~isfield(vfoptions, 'n_e');                      vfoptions.n_e = 0; end
 if ~isfield(vfoptions, 'n_semiz');                  vfoptions.n_semiz = 0; end
-if ~isfield(vfoptions, 'parallel');                 vfoptions.parallel = 1 + (gpuDeviceCount > 0); end
+persistent def_par_opt
+if isempty(def_par_opt)
+    def_par_opt = 1 + double((exist('OCTAVE_VERSION', 'builtin') == 0) ...
+        && ~ismac() && (exist('gpuDeviceCount', 'file') ~= 0) && (gpuDeviceCount > 0));
+end
+if ~isfield(vfoptions, 'parallel');                 vfoptions.parallel = def_par_opt; end
 if ~isfield(vfoptions, 'outputkron');               vfoptions.outputkron = 0; end
 if ~isfield(vfoptions, 'alreadygridvals');          vfoptions.alreadygridvals = 0; end
 if ~isfield(vfoptions, 'alreadygridvals_semiexo');  vfoptions.alreadygridvals_semiexo = 0; end

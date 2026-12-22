@@ -10,7 +10,10 @@ n_out = max(1, nargout);
 varargout = cell(1, n_out);
 
 % 1. Standard built-in arrayfun pass-through for Name-Value / cell / struct / multi-output calls
-C = {@ones, @zeros, @nan, @inf, @true, @false};
+func_str = func2str(ReturnFn);
+is_builtin_ctor = strcmp(func_str, 'ones') || strcmp(func_str, 'zeros') ...
+    || strcmp(func_str, 'nan') || strcmp(func_str, 'inf') ...
+    || strcmp(func_str, 'true') || strcmp(func_str, 'false');
 has_char_opt = false;
 has_gpu_in   = false;
 if exist('OCTAVE_VERSION', 'builtin') == 0
@@ -32,7 +35,7 @@ else
     end
 end
 
-if numel(varargin) < 2 || has_char_opt || n_out > 1 || any(cellfun(@(x) isequal(x, ReturnFn), C))
+if numel(varargin) < 2 || has_char_opt || n_out > 1 || is_builtin_ctor
     if has_gpu_in
         [varargout{:}] = arrayfun(ReturnFn, varargin{:});
     else
@@ -42,7 +45,6 @@ if numel(varargin) < 2 || has_char_opt || n_out > 1 || any(cellfun(@(x) isequal(
 end
 
 % 2. Check persistent vectorized registry
-func_str = func2str(ReturnFn);
 vectorized_names = vfi_vectorized_registry('get');
 is_vectorized = false;
 if ~isempty(vectorized_names)
