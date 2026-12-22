@@ -22,6 +22,11 @@ N_z = prod(n_z);
 has_d = (N_d > 0);
 has_z = (N_z > 0);
 
+if isfield(vfoptions, 'parallel') && (vfoptions.parallel < 2) && ~isappdata(0, 'VFI_FORCE_CPU')
+    setappdata(0, 'VFI_FORCE_CPU', true);
+    vfi_cpu_cleanup = onCleanup(@() rmappdata(0, 'VFI_FORCE_CPU'));
+end
+
 a_grid = vfi_gpu(a_grid(:));
 if has_d
     d_grid = vfi_gpu(d_grid(:));
