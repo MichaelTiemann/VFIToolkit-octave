@@ -24,10 +24,11 @@ persistent stock_agg_fn
 if isempty(stock_agg_fn)
     fn_name  = 'EvalFnOnAgentDist_AggVars_InfHorz';
     here_dir = fileparts(mfilename('fullpath'));
+    normalize_relative_loadpath_local();
     path_dirs = strsplit(path(), pathsep());
     for k = 1:numel(path_dirs)
         d_k = path_dirs{k};
-        if isempty(d_k) || ~isempty(strfind(d_k, here_dir)) %#ok<STREMP>
+        if isempty(d_k) || strcmp(d_k, here_dir) || ~isempty(strfind(d_k, here_dir)) %#ok<STREMP>
             continue;
         end
         cand = fullfile(d_k, [fn_name, '.m']);
@@ -35,13 +36,36 @@ if isempty(stock_agg_fn)
             cur_d = pwd();
             c_obj = onCleanup(@() cd(cur_d));
             cd(d_k);
-            stock_agg_fn = @EvalFnOnAgentDist_AggVars_InfHorz;
+            stock_agg_fn = str2func(fn_name);
             clear c_obj;
             break;
         end
+    end
+    if isempty(stock_agg_fn)
+        error('VFIToolkitOctave:MissingUpstreamFn', ...
+            'Could not locate upstream "%s.m" on path() outside %s.', fn_name, here_dir);
     end
 end
 
 AggVars = stock_agg_fn(StationaryDist, Policy, FnsToEvaluate, Parameters, FnsToEvaluateParamNames, ...
     n_d, n_a, n_z, d_grid, a_grid, z_grid, simoptions, varargin{:});
+end
+
+function normalize_relative_loadpath_local()
+p_entries = strsplit(path(), pathsep());
+orig_d = pwd();
+for k = 1:numel(p_entries)
+    pe = p_entries{k};
+    if isempty(pe) || strcmp(pe, '.')
+        continue;
+    end
+    is_abs = (pe(1) == '/') || (pe(1) == '\') || (numel(pe) >= 2 && pe(2) == ':');
+    if ~is_abs
+        abs_pe = fullfile(orig_d, pe);
+        rmpath(pe);
+        if exist(abs_pe, 'dir') == 7
+            addpath(abs_pe);
+        end
+    end
+end
 end
