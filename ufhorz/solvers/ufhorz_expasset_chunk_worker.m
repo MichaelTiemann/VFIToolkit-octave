@@ -104,7 +104,7 @@ if nargin <= 12
         if has_cont
             N_d_ev   = size(EV_sub, 2);
             N_a2_ev  = size(EV_sub, 4);
-            ev_z_raw = beta0 * reshape(EV_sub(1, :, :, :, z_loc, :), [1, N_d_ev, N_a1, 1, N_a2_ev, N_e_ev]);
+            EV_slice = beta0 * reshape(EV_sub(1, :, :, :, z_loc, :), [1, N_d_ev, N_a1, 1, N_a2_ev, N_e_ev]);
         end
 
         for i1 = a1_start:blk_sz:a1_end
@@ -121,46 +121,48 @@ if nargin <= 12
             end
 
             if ~isfield(S, 'is_vec') || S.is_vec
-                F_raw = ReturnFn(d_cells{:}, a1p_cells{:}, a1_cur_cells{:}, a2_cells{:}, bz_cells{:}, e_cells{:}, ParamCell{:});
+                RM = ReturnFn(d_cells{:}, a1p_cells{:}, a1_cur_cells{:}, a2_cells{:}, bz_cells{:}, e_cells{:}, ParamCell{:});
             else
-                F_raw = vfi_arrayfun(ReturnFn, d_cells{:}, a1p_cells{:}, a1_cur_cells{:}, a2_cells{:}, bz_cells{:}, e_cells{:}, ParamCell{:});
+                RM = vfi_arrayfun(ReturnFn, d_cells{:}, a1p_cells{:}, a1_cur_cells{:}, a2_cells{:}, bz_cells{:}, e_cells{:}, ParamCell{:});
             end
 
-            f_sz = ones(1, 6);
-            raw_sz = size(F_raw);
-            f_sz(1:min(6, numel(raw_sz))) = raw_sz(1:min(6, numel(raw_sz)));
-            if f_sz(1) == N_d_inner
-                s_d1 = N_d1; s_d2 = N_d2;
-            elseif f_sz(1) == 1
-                s_d1 = 1;    s_d2 = 1;
+            rm_sz = ones(1, 6);
+            raw_sz = size(RM);
+            rm_sz(1:min(6, numel(raw_sz))) = raw_sz(1:min(6, numel(raw_sz)));
+            if rm_sz(1) == N_d_inner
+                n_d1_rm = N_d1; n_d2_rm = N_d2;
+            elseif rm_sz(1) == 1
+                n_d1_rm = 1;    n_d2_rm = 1;
             else
-                error('ufhorz_expasset_chunk_worker: unexpected decision dimension size %d (expected %d or 1)', f_sz(1), N_d_inner);
+                error('ufhorz_expasset_chunk_worker: unexpected decision dimension size %d (expected %d or 1)', rm_sz(1), N_d_inner);
             end
-            F_split = reshape(F_raw, [s_d1, s_d2, f_sz(2), f_sz(3), f_sz(4), f_sz(6)]);
+            RM = reshape(RM, [n_d1_rm, n_d2_rm, rm_sz(2), rm_sz(3), rm_sz(4), rm_sz(6)]);
 
             if has_cont
-                RHS = F_split + ev_z_raw;
+                entireRHS = RM + EV_slice;
             else
-                RHS = F_split;
+                entireRHS = RM;
+            end
+            clear RM;
+
+            rhs_sz = ones(1, 6);
+            raw_rhs_sz = size(entireRHS);
+            rhs_sz(1:min(6, numel(raw_rhs_sz))) = raw_rhs_sz(1:min(6, numel(raw_rhs_sz)));
+            [v_tmp, p_tmp] = max(reshape(entireRHS, [rhs_sz(1) * rhs_sz(2) * rhs_sz(3), rhs_sz(4), rhs_sz(5), rhs_sz(6)]), [], 1);
+            clear entireRHS;
+
+            if (rhs_sz(1) ~= N_d1) || (rhs_sz(2) ~= N_d2) || (rhs_sz(3) ~= N_a1)
+                c1    = rem(p_tmp - 1, rhs_sz(1)) + 1;
+                rem23 = floor((p_tmp - 1) / rhs_sz(1));
+                c2    = rem(rem23, rhs_sz(2)) + 1;
+                c3    = floor(rem23 / rhs_sz(2)) + 1;
+                p_tmp = c1 + N_d1 * (c2 - 1) + (N_d1 * N_d2) * (c3 - 1);
             end
 
-            r_sz = ones(1, 6);
-            rhs_sz = size(RHS);
-            r_sz(1:min(6, numel(rhs_sz))) = rhs_sz(1:min(6, numel(rhs_sz)));
-            [vk, pk] = max(reshape(RHS, [r_sz(1) * r_sz(2) * r_sz(3), r_sz(4), r_sz(5), r_sz(6)]), [], 1);
-
-            if (r_sz(1) ~= N_d1) || (r_sz(2) ~= N_d2) || (r_sz(3) ~= N_a1)
-                c1    = rem(pk - 1, r_sz(1)) + 1;
-                rem23 = floor((pk - 1) / r_sz(1));
-                c2    = rem(rem23, r_sz(2)) + 1;
-                c3    = floor(rem23 / r_sz(2)) + 1;
-                pk    = c1 + N_d1 * (c2 - 1) + (N_d1 * N_d2) * (c3 - 1);
-            end
-
-            vk_p = permute(reshape(vk, [r_sz(4), r_sz(5), r_sz(6)]), [2, 1, 3]);
-            pk_p = permute(reshape(pk, [r_sz(4), r_sz(5), r_sz(6)]), [2, 1, 3]);
-            v_out(:, out_cols, :) = vk_p + zeros(N_a2, nb, N_e_slice);
-            p_out(:, out_cols, :) = pk_p + zeros(N_a2, nb, N_e_slice);
+            v_perm = permute(reshape(v_tmp, [rhs_sz(4), rhs_sz(5), rhs_sz(6)]), [2, 1, 3]);
+            p_perm = permute(reshape(p_tmp, [rhs_sz(4), rhs_sz(5), rhs_sz(6)]), [2, 1, 3]);
+            v_out(:, out_cols, :) = v_perm + zeros(N_a2, nb, N_e_slice);
+            p_out(:, out_cols, :) = p_perm + zeros(N_a2, nb, N_e_slice);
         end
     end
     return;

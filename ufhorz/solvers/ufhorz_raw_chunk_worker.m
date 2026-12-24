@@ -90,7 +90,7 @@ if nargin <= 12
 
         % EV_sub has shape [1, N_a, 1, K_z_sub, 1] -> broadcast over [N_d_inner, N_a, nb, N_e_slice]
         if has_cont
-            ev_z = reshape(beta0 * EV_sub(1, :, 1, z_loc, 1), [1, N_a, 1, 1]);
+            EV_slice = reshape(beta0 * EV_sub(1, :, 1, z_loc, 1), [1, N_a, 1, 1]);
         end
 
         for i1 = a_start:blk_sz:a_end
@@ -104,29 +104,35 @@ if nargin <= 12
             end
 
             if ~isfield(S, 'is_vec') || S.is_vec
-                F_raw = ReturnFn(d_cells{:}, ap_cells{:}, a_cur_cells{:}, bz_cells{:}, e_cells{:}, ParamCell{:});
+                RM = ReturnFn(d_cells{:}, ap_cells{:}, a_cur_cells{:}, bz_cells{:}, e_cells{:}, ParamCell{:});
             else
-                F_raw = vfi_arrayfun(ReturnFn, d_cells{:}, ap_cells{:}, a_cur_cells{:}, bz_cells{:}, e_cells{:}, ParamCell{:});
+                RM = vfi_arrayfun(ReturnFn, d_cells{:}, ap_cells{:}, a_cur_cells{:}, bz_cells{:}, e_cells{:}, ParamCell{:});
             end
 
-            f_sz = ones(1, 5);
-            raw_sz = size(F_raw);
-            f_sz(1:min(5, numel(raw_sz))) = raw_sz(1:min(5, numel(raw_sz)));
-            RHS4 = reshape(F_raw, [f_sz(1), f_sz(2), f_sz(3), f_sz(5)]);
+            rm_sz = ones(1, 5);
+            raw_sz = size(RM);
+            rm_sz(1:min(5, numel(raw_sz))) = raw_sz(1:min(5, numel(raw_sz)));
+            RM = reshape(RM, [rm_sz(1), rm_sz(2), rm_sz(3), rm_sz(5)]);
             if has_cont
-                RHS4 = RHS4 + ev_z;
+                entireRHS = RM + EV_slice;
+            else
+                entireRHS = RM;
             end
-            r_sz = ones(1, 4);
-            rhs_sz = size(RHS4);
-            r_sz(1:min(4, numel(rhs_sz))) = rhs_sz(1:min(4, numel(rhs_sz)));
-            [vk, pk] = max(reshape(RHS4, [r_sz(1) * r_sz(2), r_sz(3), r_sz(4)]), [], 1);
-            if (r_sz(1) ~= N_d_inner) || (r_sz(2) ~= N_a)
-                c1 = rem(pk - 1, r_sz(1)) + 1;
-                c2 = floor((pk - 1) / r_sz(1)) + 1;
-                pk = c1 + N_d_inner * (c2 - 1);
+            clear RM;
+
+            rhs_sz = ones(1, 4);
+            raw_rhs_sz = size(entireRHS);
+            rhs_sz(1:min(4, numel(raw_rhs_sz))) = raw_rhs_sz(1:min(4, numel(raw_rhs_sz)));
+            [v_tmp, p_tmp] = max(reshape(entireRHS, [rhs_sz(1) * rhs_sz(2), rhs_sz(3), rhs_sz(4)]), [], 1);
+            clear entireRHS;
+
+            if (rhs_sz(1) ~= N_d_inner) || (rhs_sz(2) ~= N_a)
+                c1    = rem(p_tmp - 1, rhs_sz(1)) + 1;
+                c2    = floor((p_tmp - 1) / rhs_sz(1)) + 1;
+                p_tmp = c1 + N_d_inner * (c2 - 1);
             end
-            v_out(1, out_cols, :) = vk + zeros(1, nb, N_e_slice);
-            p_out(1, out_cols, :) = pk + zeros(1, nb, N_e_slice);
+            v_out(1, out_cols, :) = v_tmp + zeros(1, nb, N_e_slice);
+            p_out(1, out_cols, :) = p_tmp + zeros(1, nb, N_e_slice);
         end
     end
     return;
