@@ -274,19 +274,19 @@ for j = N_j:-1:1
                         else
                             EV_nd = reshape(DiscountedEV(:, :, :, z_idx, 1), [1, n_a_row, ones(1, l_a), n_bz_cur, 1]);
                         end
-                        RHS_nd = F_nd + EV_nd;
-                    else
-                        RHS_nd = F_nd;
+                        F_nd = F_nd + EV_nd;
+                        clear EV_nd;
                     end
                     r_sz = ones(1, M_nd);
-                    raw_sz = size(RHS_nd);
+                    raw_sz = size(F_nd);
                     r_sz(1:min(M_nd, numel(raw_sz))) = raw_sz(1:min(M_nd, numel(raw_sz)));
                     ch_sz  = r_sz(1 : 1 + l_a);
                     st_sz  = r_sz(2 + l_a : M_nd);
                     tgt_ch = [N_d_inner, n_a_row];
                     tgt_st = [n_a_row, n_bz_cur, N_e_slice];
 
-                    [v_tmp, p_tmp] = max(reshape(RHS_nd, [prod(ch_sz), st_sz]), [], 1);
+                    [v_tmp, p_tmp] = max(reshape(F_nd, [prod(ch_sz), st_sz]), [], 1);
+                    clear F_nd;
                     if any(ch_sz ~= tgt_ch)
                         rem_p    = p_tmp - 1;
                         p_new    = 0 * p_tmp + 1; % preserves gpuArray/double without 'like' shim dependency

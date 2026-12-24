@@ -293,16 +293,16 @@ for j = N_j:-1:1
 
                 if use_compact_ev
                     % Zero-repmat / 12x-compact-EV 7D implicit-broadcast hot path
-                    RM_raw = CreateReturnFnMatrix_ExpAsset_UDisc(ReturnFn, Dims.special_n_d, n_a1, n_a2, spec_n_bz, spec_n_e, d_val, a1_gridvals, a1_gridvals, a2_gridvals, bz_val, e_val, ReturnFnParamsVec, 1, true);
+                    RM_7D = CreateReturnFnMatrix_ExpAsset_UDisc(ReturnFn, Dims.special_n_d, n_a1, n_a2, spec_n_bz, spec_n_e, d_val, a1_gridvals, a1_gridvals, a2_gridvals, bz_val, e_val, ReturnFnParamsVec, 1, true);
                     f_sz = ones(1, 6);
-                    raw_sz = size(RM_raw);
+                    raw_sz = size(RM_7D);
                     f_sz(1:min(6, numel(raw_sz))) = raw_sz(1:min(6, numel(raw_sz)));
                     if f_sz(1) == N_d_inner
                         s_d1 = N_d1_eff; s_d2 = N_d2_eff;
                     else
                         s_d1 = 1;        s_d2 = 1;
                     end
-                    RM_7D = reshape(RM_raw, [s_d1, s_d2, f_sz(2), f_sz(3), f_sz(4), f_sz(5), f_sz(6)]);
+                    RM_7D = reshape(RM_7D, [s_d1, s_d2, f_sz(2), f_sz(3), f_sz(4), f_sz(5), f_sz(6)]);
 
                     if has_cont
                         if z_mode == 0 && (e_mode == 0 || N_e_interp == 1)
@@ -315,18 +315,18 @@ for j = N_j:-1:1
                         n_e_ev  = size(EV_sub, 6);
                         EV_7D   = reshape(EV_sub, [1, N_d_ev, N_a1, 1, N_a2_ev, n_bz_cur, n_e_ev]);
                         if beta0 == 1
-                            RHS_7D = RM_7D + EV_7D;
+                            RM_7D = RM_7D + EV_7D;
                         else
-                            RHS_7D = RM_7D + beta0 * EV_7D;
+                            RM_7D = RM_7D + beta0 * EV_7D;
                         end
-                    else
-                        RHS_7D = RM_7D;
+                        clear EV_sub EV_7D;
                     end
 
                     r_sz = ones(1, 7);
-                    rhs_sz = size(RHS_7D);
+                    rhs_sz = size(RM_7D);
                     r_sz(1:min(7, numel(rhs_sz))) = rhs_sz(1:min(7, numel(rhs_sz)));
-                    [v_tmp, p_tmp] = max(reshape(RHS_7D, [r_sz(1) * r_sz(2) * r_sz(3), r_sz(4), r_sz(5), r_sz(6), r_sz(7)]), [], 1);
+                    [v_tmp, p_tmp] = max(reshape(RM_7D, [r_sz(1) * r_sz(2) * r_sz(3), r_sz(4), r_sz(5), r_sz(6), r_sz(7)]), [], 1);
+                    clear RM_7D;
 
                     if (r_sz(1) ~= N_d1_eff) || (r_sz(2) ~= N_d2_eff) || (r_sz(3) ~= N_a1)
                         c1    = rem(p_tmp - 1, r_sz(1)) + 1;
