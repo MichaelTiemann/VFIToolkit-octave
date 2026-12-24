@@ -48,29 +48,29 @@ if exist('OCTAVE_VERSION', 'builtin') ~= 0 && exist('vfi_pool', 'file') ~= 0 ...
         && (~isfield(vfoptions, 'in_worker') || ~vfoptions.in_worker)
     pool_st = vfi_pool('status');
 end
-has_pi_az = isfield(vfoptions, 'pi_semiz_az') && ~isempty(vfoptions.pi_semiz_az);
-use_pool = pool_st.active && pool_st.ncores > 1 && (N_a1 * N_bothz > 1) && ~ez_flag && qh_mode == 0 && e_mode == 0 && ~has_pi_az;
+has_pi_az      = isfield(vfoptions, 'pi_semiz_az') && ~isempty(vfoptions.pi_semiz_az);
+is_vec_ret     = vfi_is_vectorized_fn(ReturnFn, ~isa(V, 'gpuArray'));
+[unwrapped_fh, can_pool_fn] = vfi_unwrap_fn_for_worker(ReturnFn);
+use_pool       = pool_st.active && pool_st.ncores > 1 && can_pool_fn && (N_a1 * N_bothz > 1) && ~ez_flag && qh_mode == 0 && e_mode == 0;
+use_cpu_tile   = ~use_pool && ~isa(V, 'gpuArray') && is_vec_ret && ~ez_flag && qh_mode == 0 && e_mode == 0 && (Dims.slice_elems_1z > 4194304);
+use_compact_ev = ~ez_flag && (qh_mode ~= 2);
 
-if use_pool
-    persistent next_ctx_seq
-    if isempty(next_ctx_seq); next_ctx_seq = 0; end
-    next_ctx_seq = next_ctx_seq + 1;
-    ctx_id   = double(getpid()) * 1e6 + next_ctx_seq + rem(now() * 1e8, 1e5);
-    ctx_file = sprintf('%s/vfi_ufhorz_exp_ctx.bin', pool_st.ram_dir);
-
+if use_pool || use_cpu_tile
     spec_bz_one = ones(1, length(Dims.n_bothz));
     if ~has_bothz; spec_bz_one = 0; end
 
     S_ctx = struct();
-    S_ctx.ReturnFn_fh  = unwrap_passthrough_fn_local(ReturnFn);
+    S_ctx.ReturnFn_fh  = unwrapped_fh;
+    S_ctx.is_vec       = is_vec_ret;
+    S_ctx.vec_names    = vfi_vectorized_registry('get');
     S_ctx.special_n_d  = Dims.special_n_d;
     S_ctx.n_a1         = n_a1;
     S_ctx.n_a2         = n_a2;
     S_ctx.spec_bz_one  = spec_bz_one;
     S_ctx.spec_n_e     = Dims.special_n_e;
-    S_ctx.d12_gridvals = Grids.d12_gridvals;
-    S_ctx.a1_gridvals  = a1_gridvals;
-    S_ctx.a2_gridvals  = a2_gridvals;
+    S_ctx.d12_gridvals = gather(Grids.d12_gridvals);
+    S_ctx.a1_gridvals  = gather(a1_gridvals);
+    S_ctx.a2_gridvals  = gather(a2_gridvals);
     S_ctx.N_d1         = max(1, N_d1);
     S_ctx.N_d2         = max(1, N_d2);
     S_ctx.N_d_inner    = N_d_inner;
@@ -78,7 +78,14 @@ if use_pool
     S_ctx.N_a1         = N_a1;
     S_ctx.N_a2         = N_a2;
     S_ctx.N_e          = N_e;
-    save('-binary', ctx_file, '-struct', 'S_ctx');
+    if use_pool
+        persistent next_ctx_seq
+        if isempty(next_ctx_seq); next_ctx_seq = 0; end
+        next_ctx_seq = next_ctx_seq + 1;
+        ctx_id   = double(getpid()) * 1e6 + next_ctx_seq + rem(now() * 1e8, 1e5);
+        ctx_file = sprintf('%s/vfi_ufhorz_exp_ctx.bin', pool_st.ram_dir);
+        save('-binary', ctx_file, '-struct', 'S_ctx');
+    end
 end
 
 if qh_mode == 2
@@ -185,7 +192,7 @@ for j = N_j:-1:1
                 j_ps = min(j, size(vfoptions.pi_semiz_az, 6));
                 d_ps = min(d_outer_c, size(vfoptions.pi_semiz_az, 5));
                 DiscountedEV = precalc_ev_az_exp_local(EVpre_flat, df, pi_z_J(:, :, j_pz), ...
-                    vfoptions.pi_semiz_az(:, :, :, :, d_ps, j_ps), ExpAsset_J, Dims);
+                    vfoptions.pi_semiz_az(:, :, :, :, d_ps, j_ps), ExpAsset_J, Dims, use_compact_ev);
             else
                 if has_cont && has_bothz
                     if has_semiz
@@ -200,39 +207,42 @@ for j = N_j:-1:1
                 else
                     pi_bz = 1;
                 end
-                DiscountedEV = precalc_ev_local(EVpre_flat, df, pi_bz, N_e_interp, ExpAsset_J, Dims, vfoptions, j, WG_j, use_pool);
+                DiscountedEV = precalc_ev_local(EVpre_flat, df, pi_bz, N_e_interp, ExpAsset_J, Dims, vfoptions, j, WG_j, use_compact_ev);
             end
         end
 
-        % --- GNU OCTAVE PERSISTENT WORKER POOL FAST-PATH (2D (a1_cur, z) BALANCED ACROSS ALL CORES) ---
-        if use_pool
+        % --- GNU OCTAVE PERSISTENT WORKER POOL & CPU L2/L3 CACHE-TILED FAST-PATH ---
+        if use_pool || use_cpu_tile
             bz_all  = get_grid_slice_local(Grids.bothz_gridvals_J, 'all', j, has_bothz);
             e_val   = get_grid_slice_local(vfoptions.e_gridvals_J, 'all', j, has_e);
             N_total = N_a1 * max(1, N_bothz);
-            n_work  = min(pool_st.ncores, N_total);
-            edges   = round(linspace(0, N_total, n_work + 1));
-            w_args  = cell(1, n_work);
-
-            for w = 1:n_work
-                col_start = edges(w) + 1;
-                col_end   = edges(w + 1);
-                z1 = floor((col_start - 1) / N_a1) + 1;
-                z2 = floor((col_end   - 1) / N_a1) + 1;
-                if has_cont
-                    ev_sub = DiscountedEV(:, :, :, :, z1:z2, :);
-                else
-                    ev_sub = [];
+            if use_pool
+                n_work = min(pool_st.ncores, N_total);
+                edges  = round(linspace(0, N_total, n_work + 1));
+                w_args = cell(1, n_work);
+                for w = 1:n_work
+                    col_start = edges(w) + 1;
+                    col_end   = edges(w + 1);
+                    z1 = floor((col_start - 1) / N_a1) + 1;
+                    z2 = floor((col_end   - 1) / N_a1) + 1;
+                    if has_cont
+                        ev_sub = DiscountedEV(:, :, :, :, z1:z2, :);
+                    else
+                        ev_sub = [];
+                    end
+                    w_args{w} = {ctx_file, ctx_id, d_outer_c, col_start, col_end, ...
+                        bz_all, e_val, ReturnFnParamsVec, has_cont, beta0, ev_sub, z1 - 1};
                 end
-                w_args{w} = {'', ctx_file, ctx_id, d_outer_c, col_start, col_end, ...
-                    bz_all, e_val, ReturnFnParamsVec, has_cont, beta0, ev_sub, z1 - 1};
-                % Drop leading placeholder so arg 1 is ctx_file (char, untouched by resolve_fn_name)
-                w_args{w} = w_args{w}(2:end);
+                w_res = vfi_dispatch_chunks('ufhorz_expasset_chunk_worker', w_args, pool_st.ram_dir, 2);
+                v_cat = reshape(cat(2, w_res{:, 1}), [N_a2, N_a1, N_bothz, N_e]);
+                p_cat = reshape(cat(2, w_res{:, 2}), [N_a2, N_a1, N_bothz, N_e]);
+            else
+                if has_cont; ev_sub = DiscountedEV; else; ev_sub = []; end
+                [v_c, p_c] = ufhorz_expasset_chunk_worker(S_ctx, 0, d_outer_c, 1, N_total, ...
+                    bz_all, e_val, ReturnFnParamsVec, has_cont, beta0, ev_sub, 0);
+                v_cat = reshape(v_c, [N_a2, N_a1, N_bothz, N_e]);
+                p_cat = reshape(p_c, [N_a2, N_a1, N_bothz, N_e]);
             end
-
-            w_res = vfi_dispatch_chunks('ufhorz_expasset_chunk_worker', w_args, pool_st.ram_dir, 2);
-            % Concatenate [N_a2, n_cols_w, N_e] along dim 2 -> [N_a2, N_a1*N_bothz, N_e] -> permute to [N_a1*N_a2, N_bothz, N_e]
-            v_cat = reshape(cat(2, w_res{:, 1}), [N_a2, N_a1, N_bothz, N_e]);
-            p_cat = reshape(cat(2, w_res{:, 2}), [N_a2, N_a1, N_bothz, N_e]);
             v_all = reshape(permute(v_cat, [2, 1, 3, 4]), [N_a, N_bothz, N_e]);
             p_all = reshape(permute(p_cat, [2, 1, 3, 4]), [1, N_a, N_bothz, N_e]);
 
@@ -249,6 +259,9 @@ for j = N_j:-1:1
             continue;
         end
 
+        N_d1_eff = max(1, N_d1);
+        N_d2_eff = max(1, N_d2);
+
         for z_c = 1:N_z_iter
             if z_mode == 0
                 z_idx = 1:N_bothz;
@@ -256,10 +269,16 @@ for j = N_j:-1:1
             elseif z_mode == 1
                 z_idx = (z_c-1)*N_semiz + (1:N_semiz);
                 bz_val = get_grid_slice_local(Grids.bothz_gridvals_J, z_idx, j, has_bothz);
+            elseif z_mode == 3
+                z_start = (z_c - 1) * Dims.z_batch_size + 1;
+                z_end   = min(N_bothz, z_c * Dims.z_batch_size);
+                z_idx   = z_start:z_end;
+                bz_val  = get_grid_slice_local(Grids.bothz_gridvals_J, z_idx, j, has_bothz);
             else
                 z_idx = z_c;
                 bz_val = get_grid_slice_local(Grids.bothz_gridvals_J, z_c, j, has_bothz);
             end
+            n_bz_cur = numel(z_idx);
 
             for e_c = 1:N_e_iter
                 if e_mode == 0
@@ -272,72 +291,125 @@ for j = N_j:-1:1
                     e_ev_idx = min(e_c, N_e_interp);
                 end
 
-                RM = CreateReturnFnMatrix_ExpAsset_UDisc(ReturnFn, Dims.special_n_d, n_a1, n_a2, spec_n_bz, spec_n_e, d_val, a1_gridvals, a1_gridvals, a2_gridvals, bz_val, e_val, ReturnFnParamsVec, 1);
-                RM = reshape(RM, [N_d_inner, N_a1, N_a1, N_a2, N_z_slice, N_e_slice]);
+                if use_compact_ev
+                    % Zero-repmat / 12x-compact-EV 7D implicit-broadcast hot path
+                    RM_raw = CreateReturnFnMatrix_ExpAsset_UDisc(ReturnFn, Dims.special_n_d, n_a1, n_a2, spec_n_bz, spec_n_e, d_val, a1_gridvals, a1_gridvals, a2_gridvals, bz_val, e_val, ReturnFnParamsVec, 1, true);
+                    f_sz = ones(1, 6);
+                    raw_sz = size(RM_raw);
+                    f_sz(1:min(6, numel(raw_sz))) = raw_sz(1:min(6, numel(raw_sz)));
+                    if f_sz(1) == N_d_inner
+                        s_d1 = N_d1_eff; s_d2 = N_d2_eff;
+                    else
+                        s_d1 = 1;        s_d2 = 1;
+                    end
+                    RM_7D = reshape(RM_raw, [s_d1, s_d2, f_sz(2), f_sz(3), f_sz(4), f_sz(5), f_sz(6)]);
 
-                if ez_flag
-                    becareful = isfinite(RM) & (RM ~= 0);
-                    if has_ev_term
-                        temp2 = RM;
-                        temp2(becareful) = RM(becareful).^Dims.ezc2(j);
-                        temp2(RM == 0) = -Inf;
+                    if has_cont
                         if z_mode == 0 && (e_mode == 0 || N_e_interp == 1)
-                            EV_slice = DiscountedEV;
+                            EV_sub = DiscountedEV;
                         else
-                            EV_slice = DiscountedEV(:, :, :, :, z_idx, e_ev_idx);
+                            EV_sub = DiscountedEV(:, :, :, :, z_idx, e_ev_idx);
                         end
-                        entireRHS = ezc1_j * temp2 + beta0 * EV_slice;
-                        temp5 = isfinite(entireRHS) & (entireRHS ~= 0);
-                        entireRHS(temp5) = entireRHS(temp5).^Dims.ezc7(j);
-                        entireRHS(entireRHS == 0) = -Inf;
-                        ev_flat_offset = (z_c - 1)*(N_d_inner*N_a1*N_a2*N_z_slice) + (e_ev_idx(1) - 1)*(N_d_inner*N_a1*N_a2*N_bothz);
+                        N_d_ev  = size(EV_sub, 2);
+                        N_a2_ev = size(EV_sub, 4);
+                        n_e_ev  = size(EV_sub, 6);
+                        EV_7D   = reshape(EV_sub, [1, N_d_ev, N_a1, 1, N_a2_ev, n_bz_cur, n_e_ev]);
+                        if beta0 == 1
+                            RHS_7D = RM_7D + EV_7D;
+                        else
+                            RHS_7D = RM_7D + beta0 * EV_7D;
+                        end
+                    else
+                        RHS_7D = RM_7D;
+                    end
+
+                    r_sz = ones(1, 7);
+                    rhs_sz = size(RHS_7D);
+                    r_sz(1:min(7, numel(rhs_sz))) = rhs_sz(1:min(7, numel(rhs_sz)));
+                    [v_tmp, p_tmp] = max(reshape(RHS_7D, [r_sz(1) * r_sz(2) * r_sz(3), r_sz(4), r_sz(5), r_sz(6), r_sz(7)]), [], 1);
+
+                    if (r_sz(1) ~= N_d1_eff) || (r_sz(2) ~= N_d2_eff) || (r_sz(3) ~= N_a1)
+                        c1    = rem(p_tmp - 1, r_sz(1)) + 1;
+                        rem23 = floor((p_tmp - 1) / r_sz(1));
+                        c2    = rem(rem23, r_sz(2)) + 1;
+                        c3    = floor(rem23 / r_sz(2)) + 1;
+                        p_tmp = c1 + N_d1_eff * (c2 - 1) + N_d_inner * (c3 - 1);
+                    end
+                    if (r_sz(4) ~= N_a1) || (r_sz(5) ~= N_a2) || (r_sz(6) ~= n_bz_cur) || (r_sz(7) ~= N_e_slice)
+                        z_pad = vfi_gpu(zeros(1, N_a1, N_a2, n_bz_cur, N_e_slice));
+                        v_tmp = v_tmp + z_pad;
+                        p_tmp = p_tmp + z_pad;
+                    end
+                    v_tmp = reshape(v_tmp, [1, N_a, n_bz_cur, N_e_slice]);
+                    p_tmp = reshape(p_tmp, [1, N_a, n_bz_cur, N_e_slice]);
+                else
+                    RM = CreateReturnFnMatrix_ExpAsset_UDisc(ReturnFn, Dims.special_n_d, n_a1, n_a2, spec_n_bz, spec_n_e, d_val, a1_gridvals, a1_gridvals, a2_gridvals, bz_val, e_val, ReturnFnParamsVec, 1, false);
+                    RM = reshape(RM, [N_d_inner, N_a1, N_a1, N_a2, n_bz_cur, N_e_slice]);
+
+                    if ez_flag
+                        becareful = isfinite(RM) & (RM ~= 0);
+                        if has_ev_term
+                            temp2 = RM;
+                            temp2(becareful) = RM(becareful).^Dims.ezc2(j);
+                            temp2(RM == 0) = -Inf;
+                            if z_mode == 0 && (e_mode == 0 || N_e_interp == 1)
+                                EV_slice = DiscountedEV;
+                            else
+                                EV_slice = DiscountedEV(:, :, :, :, z_idx, e_ev_idx);
+                            end
+                            entireRHS = ezc1_j * temp2 + beta0 * EV_slice;
+                            temp5 = isfinite(entireRHS) & (entireRHS ~= 0);
+                            entireRHS(temp5) = entireRHS(temp5).^Dims.ezc7(j);
+                            entireRHS(entireRHS == 0) = -Inf;
+                            ev_flat_offset = (z_idx(1) - 1)*(N_d_inner*N_a1*N_a2) + (e_ev_idx(1) - 1)*(N_d_inner*N_a1*N_a2*N_bothz);
+                        else
+                            entireRHS = RM;
+                            entireRHS(becareful) = (ezc1_j * RM(becareful).^Dims.ezc2(j)).^Dims.ezc7(j);
+                            entireRHS(RM == 0) = -Inf;
+                        end
+                    elseif has_cont
+                        if z_mode == 0 && (e_mode == 0 || N_e_interp == 1)
+                            entireRHS = RM + beta0 * DiscountedEV;
+                        else
+                            entireRHS = RM + beta0 * DiscountedEV(:, :, :, :, z_idx, e_ev_idx);
+                        end
+                        ev_flat_offset = (z_idx(1) - 1)*(N_d_inner*N_a1*N_a2) + (e_ev_idx(1) - 1)*(N_d_inner*N_a1*N_a2*N_bothz);
                     else
                         entireRHS = RM;
-                        entireRHS(becareful) = (ezc1_j * RM(becareful).^Dims.ezc2(j)).^Dims.ezc7(j);
-                        entireRHS(RM == 0) = -Inf;
                     end
-                elseif has_cont
-                    if z_mode == 0 && (e_mode == 0 || N_e_interp == 1)
-                        entireRHS = RM + beta0 * DiscountedEV;
-                    else
-                        entireRHS = RM + beta0 * DiscountedEV(:, :, :, :, z_idx, e_ev_idx);
-                    end
-                    ev_flat_offset = (z_c - 1)*(N_d_inner*N_a1*N_a2*N_z_slice) + (e_ev_idx(1) - 1)*(N_d_inner*N_a1*N_a2*N_bothz);
-                else
-                    entireRHS = RM;
-                end
 
-                [v_tmp, p_tmp] = max(reshape(entireRHS, [N_d_inner * N_a1, N_a, N_z_slice, N_e_slice]), [], 1);
+                    [v_tmp, p_tmp] = max(reshape(entireRHS, [N_d_inner * N_a1, N_a, n_bz_cur, N_e_slice]), [], 1);
 
-                if qh_mode == 2
-                    if has_ev_term
-                        ev_chosen = DiscountedEV(p_tmp + ev_soph_off + ev_flat_offset);
-                        if ez_flag
-                            v_alt = ((v_tmp).^(1/Dims.ezc7(j)) + (1 - beta0) * ev_chosen).^Dims.ezc7(j);
-                            v_alt(v_tmp == -Inf) = -Inf;
+                    if qh_mode == 2
+                        if has_ev_term
+                            ev_chosen = DiscountedEV(p_tmp + ev_soph_off(:, :, 1:n_bz_cur, :) + ev_flat_offset);
+                            if ez_flag
+                                v_alt = ((v_tmp).^(1/Dims.ezc7(j)) + (1 - beta0) * ev_chosen).^Dims.ezc7(j);
+                                v_alt(v_tmp == -Inf) = -Inf;
+                            else
+                                v_alt = v_tmp + (1 - beta0) * ev_chosen;
+                            end
                         else
-                            v_alt = v_tmp + (1 - beta0) * ev_chosen;
+                            v_alt = v_tmp;
                         end
-                    else
-                        v_alt = v_tmp;
                     end
                 end
 
                 if N_d_outer == 1
-                    V(:, z_idx, e_idx, j)         = reshape(v_tmp, [N_a, N_z_slice, N_e_slice]);
-                    Policy(1, :, z_idx, e_idx, j) = reshape(p_tmp, [1, N_a, N_z_slice, N_e_slice]);
+                    V(:, z_idx, e_idx, j)         = reshape(v_tmp, [N_a, n_bz_cur, N_e_slice]);
+                    Policy(1, :, z_idx, e_idx, j) = reshape(p_tmp, [1, N_a, n_bz_cur, N_e_slice]);
                     if qh_mode == 2
-                        Valt(:, z_idx, e_idx, j) = reshape(v_alt, [N_a, N_z_slice, N_e_slice]);
+                        Valt(:, z_idx, e_idx, j) = reshape(v_alt, [N_a, n_bz_cur, N_e_slice]);
                     end
                 else
                     d_in_idx = rem(p_tmp - 1, N_d_inner) + 1;
                     a1p_idx  = ceil(p_tmp / N_d_inner);
                     linear_p = d_in_idx + N_d_inner * (d_outer_c - 1) + (N_d_inner * N_d_outer) * (a1p_idx - 1);
 
-                    V_fordouter(:, z_idx, e_idx, d_outer_c) = reshape(v_tmp, [N_a, N_z_slice, N_e_slice]);
-                    P_fordouter(:, z_idx, e_idx, d_outer_c) = reshape(linear_p, [N_a, N_z_slice, N_e_slice]);
+                    V_fordouter(:, z_idx, e_idx, d_outer_c) = reshape(v_tmp, [N_a, n_bz_cur, N_e_slice]);
+                    P_fordouter(:, z_idx, e_idx, d_outer_c) = reshape(linear_p, [N_a, n_bz_cur, N_e_slice]);
                     if qh_mode == 2
-                        Valt_fordouter(:, z_idx, e_idx, d_outer_c) = reshape(v_alt, [N_a, N_z_slice, N_e_slice]);
+                        Valt_fordouter(:, z_idx, e_idx, d_outer_c) = reshape(v_alt, [N_a, n_bz_cur, N_e_slice]);
                     end
                 end
             end
@@ -392,27 +464,35 @@ a2p_weight_base = ExpAsset_J.a2primeProbs;
 
 if ~isempty(EVpre_flat)
     EV_val = reshape(EVpre_flat, [N_a1*N_a2, N_bothz]);
-    % Fast BLAS DGEMM path when preferences are standard and aprimeFn does not depend on z'/u
+    % Fast BLAS DGEMM + native implicit-broadcast linear interpolation (zero repelem/repmat)
     if ~Dims.ez_flag && (Dims.exp_flag == 0 || Dims.exp_flag == 1) && length(n_a2) == 1 && max(size(a2p_idx_base, 3), 1) == 1
         EVinf = (EV_val == -Inf);
-        EV_clean = EV_val;
-        EV_clean(EVinf) = 0;
-        EV_z = EV_clean * pi_bz';
         if any(EVinf(:))
+            EV_clean = EV_val; EV_clean(EVinf) = 0;
+            EV_z = EV_clean * pi_bz';
             EV_z(EVinf * (pi_bz' > 0) > 0) = -Inf;
+        else
+            EV_z = EV_val * pi_bz';
         end
         N_d_exp  = size(a2p_idx_base, 1);
         N_a2_exp = size(a2p_idx_base, 2);
-        a1_base  = repelem(vfi_gpu(1:1:N_a1)', N_d_exp, N_a2_exp);
-        idx_lo   = a1_base + N_a1 * repmat(a2p_idx_base - 1, N_a1, 1);
-        idx_hi   = a1_base + N_a1 * repmat(a2p_idx_base,     N_a1, 1);
-        Vlower   = reshape(EV_z(idx_lo(:), :), [N_d_exp*N_a1, N_a2_exp, N_bothz]);
-        Vupper   = reshape(EV_z(idx_hi(:), :), [N_d_exp*N_a1, N_a2_exp, N_bothz]);
-        prob_exp = repmat(a2p_weight_base, N_a1, 1, N_bothz);
-        prob_exp(Vlower == Vupper) = 0;
-        EV_u = prob_exp .* Vlower + (1 - prob_exp) .* Vupper;
-        EV_u(prob_exp == 0) = Vupper(prob_exp == 0);
-        EV_u(prob_exp == 1) = Vlower(prob_exp == 1);
+        a1_row   = reshape(vfi_gpu(1:1:N_a1), [1, N_a1, 1]);
+        idx_lo   = a1_row + N_a1 * reshape(a2p_idx_base - 1, [N_d_exp, 1, N_a2_exp]);
+        idx_hi   = a1_row + N_a1 * reshape(a2p_idx_base,     [N_d_exp, 1, N_a2_exp]);
+        Vlower   = reshape(EV_z(idx_lo(:), :), [N_d_exp, N_a1, N_a2_exp, N_bothz]);
+        Vupper   = reshape(EV_z(idx_hi(:), :), [N_d_exp, N_a1, N_a2_exp, N_bothz]);
+        prob_w   = reshape(a2p_weight_base,    [N_d_exp, 1,    N_a2_exp, 1]);
+        if ~any(isinf(EV_z(:)))
+            EV_u = prob_w .* Vlower + (1 - prob_w) .* Vupper;
+        else
+            c_lo = prob_w .* Vlower;
+            c_hi = (1 - prob_w) .* Vupper;
+            c_lo(repmat(prob_w == 0, [1, N_a1, 1, N_bothz])) = 0;
+            c_hi(repmat(prob_w == 1, [1, N_a1, 1, N_bothz])) = 0;
+            EV_u = c_lo + c_hi;
+            same_v = (Vlower == Vupper);
+            if any(same_v(:)); EV_u(same_v) = Vupper(same_v); end
+        end
         EV_raw = reshape(EV_u, [N_d_exp, N_a1, 1, N_a2_exp, N_bothz, N_e_interp]);
     else
         EV_raw = interp_expasset_local(EV_val, a2p_idx_base, a2p_weight_base, pi_bz, N_e_interp, Dims, vfoptions);
@@ -589,7 +669,8 @@ end
 
 end
 
-function DiscountedEV = precalc_ev_az_exp_local(EVpre_flat, df, pi_z_j, pi_az_dj, ExpAsset_J, Dims)
+function DiscountedEV = precalc_ev_az_exp_local(EVpre_flat, df, pi_z_j, pi_az_dj, ExpAsset_J, Dims, keep_compact_d1)
+if nargin < 7 || isempty(keep_compact_d1); keep_compact_d1 = false; end
 % State-contingent semi-exogenous EV contraction for 1-ExpAsset models via pure implicit .* broadcasting.
 % pi_az_dj : [N_a1, N_sz, N_sz_next, N_z] conditioned on next-period standard asset a1' and (sz, z).
 N_a1 = Dims.N_a1; N_a2 = Dims.N_a2; N_sz = Dims.N_semiz; N_z = max(1, Dims.N_z);
@@ -643,6 +724,10 @@ if any(same_v(:))
     EV_u(same_v) = Vupper(same_v);
 end
 
+if keep_compact_d1
+    DiscountedEV = df * reshape(EV_u, [1, N_d_exp, N_a1, N_a2_exp, N_bothz, 1]);
+    return;
+end
 EV_coarse = reshape(EV_u, [1, N_d_exp, N_a1, 1, N_a2_exp, N_bothz, 1]);
 if N_d_exp == 1 && N_d2 > 1;  EV_coarse = repmat(EV_coarse, [1, N_d2, 1, 1, 1, 1, 1]); end
 if N_a2_exp == 1 && N_a2 > 1; EV_coarse = repmat(EV_coarse, [1, 1, 1, 1, N_a2, 1, 1]); end

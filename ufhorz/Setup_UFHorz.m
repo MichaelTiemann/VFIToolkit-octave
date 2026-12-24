@@ -192,9 +192,77 @@ Dims.special_n_semiz = Dims.n_semiz; if ~Dims.has_semiz; Dims.special_n_semiz = 
 Dims.special_n_e     = Dims.n_e;     if ~Dims.has_e;     Dims.special_n_e = 0;     end
 Dims.special_n_bothz = Dims.n_bothz; if ~Dims.has_bothz; Dims.special_n_bothz = 0; end
 
-% --- 6. Unified Iteration Strategy & Slice Dimensions ---
-if vfoptions.lowmemory == 0
-    IterStrategy = 'Full';
+% --- 6. Divide-and-Conquer Coarse Grid Size (needed for slice memory budgeting) ---
+if isfield(vfoptions, 'level1n') && ~isempty(vfoptions.level1n)
+    Dims.level1n = vfoptions.level1n(1);
+elseif sum(Dims.n_a1) > 0
+    Dims.level1n = min(floor(sqrt(Dims.n_a1(1))), Dims.n_a1(1));
+else
+    Dims.level1n = 1;
+end
+
+% --- 6b. Unified Iteration Strategy, Live VRAM Guard & Adaptive z-Chunk Batching (B_z) ---
+is_dc_mode = isfield(vfoptions, 'divideandconquer') && (vfoptions.divideandconquer == 1);
+if Dims.risky_flag
+    slice_1z_e1 = double(Dims.N_d_inner) * double(Dims.N_a1) * double(Dims.N_a);
+elseif Dims.exp_flag > 0
+    if is_dc_mode
+        n_a1_first  = max(1, double(Dims.n_a1(1)));
+        n_a1_rest   = double(Dims.N_a1) / n_a1_first;
+        slice_1z_e1 = double(Dims.N_d_inner) * double(Dims.N_a1) * (double(Dims.level1n) * n_a1_rest * double(Dims.N_a2));
+    else
+        slice_1z_e1 = double(Dims.N_d_inner) * double(Dims.N_a1) * double(Dims.N_a);
+    end
+else
+    if is_dc_mode
+        n_a_first   = max(1, double(n_a(1)));
+        n_a_rest    = double(Dims.N_a) / n_a_first;
+        slice_1z_e1 = double(Dims.N_d_inner) * double(Dims.N_a) * (double(Dims.level1n) * n_a_rest);
+    else
+        slice_1z_e1 = double(Dims.N_d_inner) * double(Dims.N_a) * double(Dims.N_a);
+    end
+end
+Dims.slice_elems_1z = slice_1z_e1 * double(Dims.N_e);
+
+B_z_chunk = Dims.N_bothz;
+has_user_bz = isfield(vfoptions, 'z_batch_size') && ~isempty(vfoptions.z_batch_size) && (vfoptions.z_batch_size >= 1);
+
+if has_user_bz && Dims.has_bothz
+    B_z_chunk = min(Dims.N_bothz, max(1, round(double(vfoptions.z_batch_size))));
+    if vfoptions.lowmemory >= 1 && Dims.has_e
+        IterStrategy = 'Chunk_bothz_e';
+    else
+        IterStrategy = 'Chunk_bothz';
+    end
+elseif vfoptions.lowmemory == 0
+    if Dims.N_bothz > 1
+        full_elems = Dims.slice_elems_1z * double(Dims.N_bothz);
+        is_cuda_active = (exist('OCTAVE_VERSION', 'builtin') == 0) && ~ismac() ...
+            && ~isappdata(0, 'VFI_FORCE_CPU') ...
+            && (isa(d_gridvals, 'gpuArray') || isa(z_gridvals_J, 'gpuArray') ...
+                || (exist('gpuDeviceCount', 'file') ~= 0 && gpuDeviceCount > 0));
+        if is_cuda_active
+            if full_elems > 3.2e7
+                g_dev         = gpuDevice();
+                free_vram     = double(g_dev.AvailableMemory);
+                reserve_bytes = 16.0 * double(Dims.N_a) * double(Dims.N_bothz) * double(Dims.N_e) * double(N_j + 2);
+                usable_vram   = max(256.0e6, free_vram - reserve_bytes);
+                vec_elem_cap  = min(1.5e9, floor(0.85 * usable_vram / 24.0));
+                budget_elems  = min(vec_elem_cap, floor(0.70 * usable_vram / 24.0));
+                bz_max        = max(1, min(Dims.N_bothz, floor(budget_elems / max(1.0, Dims.slice_elems_1z))));
+                n_chunks      = ceil(Dims.N_bothz / bz_max);
+                B_z_chunk     = ceil(Dims.N_bothz / n_chunks);
+            end
+        else
+            % Host CPU fallback cap (256 MB ReturnMatrix per chunk when non-pooled loops execute)
+            if full_elems > 3.2e7
+                bz_max    = max(1, min(Dims.N_bothz, floor(3.2e7 / max(1.0, Dims.slice_elems_1z))));
+                n_chunks  = ceil(Dims.N_bothz / bz_max);
+                B_z_chunk = ceil(Dims.N_bothz / n_chunks);
+            end
+        end
+    end
+    IterStrategy = 'Chunk_bothz';
 elseif vfoptions.lowmemory == 1
     if Dims.has_e; IterStrategy = 'Loop_e';
     elseif Dims.has_semiz && Dims.has_z; IterStrategy = 'Loop_z_parallel_semiz';
@@ -209,28 +277,58 @@ elseif vfoptions.lowmemory == 3
     else; error('Invalid lowmemory=3 for this shock combination.'); end
 end
 
+% Collapse Chunk_bothz cleanly to Full (B_z == N_bothz) or Loop_bothz (B_z == 1)
+if strcmp(IterStrategy, 'Chunk_bothz')
+    if B_z_chunk >= Dims.N_bothz
+        IterStrategy = 'Full';
+    elseif B_z_chunk <= 1
+        IterStrategy = 'Loop_bothz';
+    end
+elseif strcmp(IterStrategy, 'Chunk_bothz_e')
+    if B_z_chunk >= Dims.N_bothz
+        IterStrategy = 'Loop_e';
+    elseif B_z_chunk <= 1
+        IterStrategy = 'Loop_bothz_e';
+    end
+end
+
 ones_z  = ones(1, length(n_z));
 ones_bz = ones(1, length(Dims.n_bothz)); if ~Dims.has_bothz; ones_bz = 0; end
+Dims.z_batch_size = Dims.N_bothz;
 
 switch IterStrategy
     case 'Full'
         Dims.N_z_iter = 1;            Dims.N_z_slice = Dims.N_bothz; Dims.z_mode = 0; Dims.spec_n_bz = Dims.special_n_bothz;
         Dims.N_e_iter = 1;            Dims.N_e_slice = Dims.N_e;     Dims.e_mode = 0; Dims.spec_n_e  = Dims.special_n_e;
+        Dims.z_batch_size = Dims.N_bothz;
+    case 'Chunk_bothz'
+        Dims.N_z_iter = ceil(Dims.N_bothz / B_z_chunk); Dims.N_z_slice = B_z_chunk; Dims.z_mode = 3; Dims.spec_n_bz = Dims.special_n_bothz;
+        Dims.N_e_iter = 1;            Dims.N_e_slice = Dims.N_e;     Dims.e_mode = 0; Dims.spec_n_e  = Dims.special_n_e;
+        Dims.z_batch_size = B_z_chunk;
+    case 'Chunk_bothz_e'
+        Dims.N_z_iter = ceil(Dims.N_bothz / B_z_chunk); Dims.N_z_slice = B_z_chunk; Dims.z_mode = 3; Dims.spec_n_bz = Dims.special_n_bothz;
+        Dims.N_e_iter = Dims.N_e;     Dims.N_e_slice = 1;            Dims.e_mode = 1; Dims.spec_n_e  = ones(1, length(Dims.n_e));
+        Dims.z_batch_size = B_z_chunk;
     case 'Loop_e'
         Dims.N_z_iter = 1;            Dims.N_z_slice = Dims.N_bothz; Dims.z_mode = 0; Dims.spec_n_bz = Dims.special_n_bothz;
         Dims.N_e_iter = Dims.N_e;     Dims.N_e_slice = 1;            Dims.e_mode = 1; Dims.spec_n_e  = ones(1, length(Dims.n_e));
+        Dims.z_batch_size = Dims.N_bothz;
     case 'Loop_z_parallel_semiz'
         Dims.N_z_iter = Dims.N_z;     Dims.N_z_slice = Dims.N_semiz; Dims.z_mode = 1; Dims.spec_n_bz = [Dims.n_semiz, ones_z];
         Dims.N_e_iter = 1;            Dims.N_e_slice = Dims.N_e;     Dims.e_mode = 0; Dims.spec_n_e  = Dims.special_n_e;
+        Dims.z_batch_size = Dims.N_semiz;
     case 'Loop_z_parallel_semiz_e'
         Dims.N_z_iter = Dims.N_z;     Dims.N_z_slice = Dims.N_semiz; Dims.z_mode = 1; Dims.spec_n_bz = [Dims.n_semiz, ones_z];
         Dims.N_e_iter = Dims.N_e;     Dims.N_e_slice = 1;            Dims.e_mode = 1; Dims.spec_n_e  = ones(1, length(Dims.n_e));
+        Dims.z_batch_size = Dims.N_semiz;
     case 'Loop_bothz'
         Dims.N_z_iter = Dims.N_bothz; Dims.N_z_slice = 1;            Dims.z_mode = 2; Dims.spec_n_bz = ones_bz;
         Dims.N_e_iter = 1;            Dims.N_e_slice = Dims.N_e;     Dims.e_mode = 0; Dims.spec_n_e  = Dims.special_n_e;
+        Dims.z_batch_size = 1;
     case 'Loop_bothz_e'
         Dims.N_z_iter = Dims.N_bothz; Dims.N_z_slice = 1;            Dims.z_mode = 2; Dims.spec_n_bz = ones_bz;
         Dims.N_e_iter = Dims.N_e;     Dims.N_e_slice = 1;            Dims.e_mode = 1; Dims.spec_n_e  = ones(1, length(Dims.n_e));
+        Dims.z_batch_size = 1;
 end
 
 % --- 7. Synthesized Grids (d12_gridvals, bothz_gridvals_J, ExpAsset & RiskyAsset grids) ---
@@ -323,14 +421,7 @@ if Dims.exp_flag > 0
     end
 end
 
-% --- 8. Divide and Conquer ---
-if isfield(vfoptions, 'level1n') && ~isempty(vfoptions.level1n)
-    Dims.level1n = vfoptions.level1n(1);
-elseif sum(Dims.n_a1) > 0
-    Dims.level1n = min(floor(sqrt(Dims.n_a1(1))), Dims.n_a1(1));
-else
-    Dims.level1n = 1;
-end
+% --- 8. Divide and Conquer (initialized in Step 6 above) ---
 
 % --- 9. Exotic Preferences (Quasi-Hyperbolic & Epstein-Zin) ---
 Dims.qh_mode = 0; % 0 = None, 1 = Naive QH, 2 = Sophisticated QH

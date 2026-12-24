@@ -44,35 +44,8 @@ if numel(varargin) < 2 || has_char_opt || n_out > 1 || is_builtin_ctor
     return;
 end
 
-% 2. Check persistent vectorized registry
-vectorized_names = vfi_vectorized_registry('get');
-is_vectorized = false;
-if ~isempty(vectorized_names)
-    if any(strcmp(vectorized_names, 'FORCE_VECTORIZED'))
-        is_vectorized = true;
-    else
-        for ii = 1:numel(vectorized_names)
-            if ~isempty(vectorized_names{ii}) && ~isempty(strfind(func_str, vectorized_names{ii}))
-                is_vectorized = true;
-                break;
-            end
-        end
-    end
-end
-
-if ~is_vectorized && ~has_gpu_in && evalin('base', 'exist(''vfoptions'', ''var'')')
-    vfoptions_base = evalin('base', 'vfoptions');
-    if isstruct(vfoptions_base) && isfield(vfoptions_base, 'vectorizedarrayfunnames')
-        vn = vfoptions_base.vectorizedarrayfunnames;
-        if ischar(vn), vn = {vn}; end
-        for ii = 1:numel(vn)
-            if ~isempty(vn{ii}) && ~isempty(strfind(func_str, vn{ii}))
-                is_vectorized = true;
-                break;
-            end
-        end
-    end
-end
+% 2. Check persistent vectorized registry (shared single-source-of-truth lookup)
+is_vectorized = vfi_is_vectorized_fn(ReturnFn, ~has_gpu_in);
 
 % 3. Compute target broadcast shape across non-scalar array arguments
 max_nd = 2;
@@ -97,10 +70,22 @@ else
     full_sz = [1, 1];
 end
 
-% On CUDA GPU, use direct vectorized implicit-broadcast evaluation when registered AND slice <= 200M doubles (~1.6 GB),
-% so intermediate temporaries stay 100% inside GDDR VRAM while avoiding redundant FP64 pow/exp/log across aprime.
+% On CUDA GPU, use direct vectorized implicit-broadcast evaluation when registered AND slice fits inside
+% live free GDDR VRAM (3x FP64 headroom for ReturnMatrix + RHS + ReturnFn temporaries), avoiding redundant
+% FP64 pow/exp/log across uninvolved dimensions while preventing PCIe spill or OOM on 8-32 GB GPUs.
 if has_gpu_in
-    if is_vectorized && prod(full_sz) <= 8.0e8
+    n_tot = prod(full_sz);
+    fits_gpu_vec = false;
+    if is_vectorized
+        if n_tot <= 3.2e7
+            fits_gpu_vec = true;
+        else
+            g_dev   = gpuDevice();
+            vec_cap = min(1.5e9, floor(0.85 * double(g_dev.AvailableMemory) / 24.0));
+            fits_gpu_vec = (n_tot <= vec_cap);
+        end
+    end
+    if fits_gpu_vec
         F = ReturnFn(varargin{:});
         f_sz = size(F);
         f_sz(end+1:numel(full_sz)) = 1;

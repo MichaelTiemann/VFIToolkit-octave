@@ -1,5 +1,6 @@
-function Fmatrix = CreateReturnFnMatrix_UDisc(ReturnFn, n_d, n_a, n_bothz, n_e, d_gridvals, a_grid, bothz_grid, e_grid, ReturnFnParamsVec, Refine)
-if nargin < 11; Refine = 0; end
+function Fmatrix = CreateReturnFnMatrix_UDisc(ReturnFn, n_d, n_a, n_bothz, n_e, d_gridvals, a_grid, bothz_grid, e_grid, ReturnFnParamsVec, Refine, AllowSingleton)
+if nargin < 11 || isempty(Refine); Refine = 0; end
+if nargin < 12 || isempty(AllowSingleton); AllowSingleton = false; end
 ReturnFnParamsCell = num2cell(ReturnFnParamsVec)';
 GridParamsCell = {};
 
@@ -40,6 +41,16 @@ end
 % Dim (3+2*l_a): IID Shocks (e)
 if sum(n_e) > 0
     for i = 1:size(e_grid, 2); GridParamsCell{end+1} = shiftdim(e_grid(:, i), -(2*l_a + 2)); end
+end
+
+if AllowSingleton
+    [Fmatrix, was_unexp] = vfi_arrayfun_broadcast(ReturnFn, GridParamsCell{:}, ReturnFnParamsCell{:});
+    if ~was_unexp
+        N_d_eff = 1;
+        if sum(n_d) > 0; N_d_eff = max(N_d, 1); end
+        Fmatrix = reshape(Fmatrix, [N_d_eff, n_a(:)', n_a(:)', N_bothz, N_e]);
+    end
+    return;
 end
 
 Fmatrix = vfi_arrayfun(ReturnFn, GridParamsCell{:}, ReturnFnParamsCell{:});

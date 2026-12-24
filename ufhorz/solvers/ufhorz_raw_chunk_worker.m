@@ -18,8 +18,16 @@ if nargin <= 12
     z_off             = varargin{12};
 
     persistent cached_id S
-    if isempty(cached_id) || cached_id ~= ctx_id
+    if isstruct(ctx_file)
+        S = ctx_file;
+        if ischar(S.ReturnFn_fh)
+            S.ReturnFn_fh = str2func(S.ReturnFn_fh);
+        end
+    elseif isempty(cached_id) || cached_id ~= ctx_id
         S = load('-binary', ctx_file);
+        if isfield(S, 'vec_names') && ~isempty(S.vec_names)
+            vfi_vectorized_registry('set', S.vec_names);
+        end
         if ischar(S.ReturnFn_fh)
             S.ReturnFn_fh = str2func(S.ReturnFn_fh);
         end
@@ -95,14 +103,30 @@ if nargin <= 12
                 a_cur_cells{i} = shiftdim(a_gridvals(i1:i2, i), -2);
             end
 
-            F_raw = ReturnFn(d_cells{:}, ap_cells{:}, a_cur_cells{:}, bz_cells{:}, e_cells{:}, ParamCell{:});
-            RHS4  = reshape(F_raw, [N_d_inner, N_a, nb, N_e_slice]);
+            if ~isfield(S, 'is_vec') || S.is_vec
+                F_raw = ReturnFn(d_cells{:}, ap_cells{:}, a_cur_cells{:}, bz_cells{:}, e_cells{:}, ParamCell{:});
+            else
+                F_raw = vfi_arrayfun(ReturnFn, d_cells{:}, ap_cells{:}, a_cur_cells{:}, bz_cells{:}, e_cells{:}, ParamCell{:});
+            end
+
+            f_sz = ones(1, 5);
+            raw_sz = size(F_raw);
+            f_sz(1:min(5, numel(raw_sz))) = raw_sz(1:min(5, numel(raw_sz)));
+            RHS4 = reshape(F_raw, [f_sz(1), f_sz(2), f_sz(3), f_sz(5)]);
             if has_cont
                 RHS4 = RHS4 + ev_z;
             end
-            [vk, pk] = max(reshape(RHS4, [N_d_inner * N_a, nb, N_e_slice]), [], 1);
-            v_out(1, out_cols, :) = vk;
-            p_out(1, out_cols, :) = pk;
+            r_sz = ones(1, 4);
+            rhs_sz = size(RHS4);
+            r_sz(1:min(4, numel(rhs_sz))) = rhs_sz(1:min(4, numel(rhs_sz)));
+            [vk, pk] = max(reshape(RHS4, [r_sz(1) * r_sz(2), r_sz(3), r_sz(4)]), [], 1);
+            if (r_sz(1) ~= N_d_inner) || (r_sz(2) ~= N_a)
+                c1 = rem(pk - 1, r_sz(1)) + 1;
+                c2 = floor((pk - 1) / r_sz(1)) + 1;
+                pk = c1 + N_d_inner * (c2 - 1);
+            end
+            v_out(1, out_cols, :) = vk + zeros(1, nb, N_e_slice);
+            p_out(1, out_cols, :) = pk + zeros(1, nb, N_e_slice);
         end
     end
     return;

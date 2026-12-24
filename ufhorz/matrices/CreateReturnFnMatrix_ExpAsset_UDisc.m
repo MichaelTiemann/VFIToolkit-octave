@@ -1,4 +1,5 @@
-function Fmatrix = CreateReturnFnMatrix_ExpAsset_UDisc(ReturnFn, n_d, n_a1, n_a2, n_bothz, n_e, d_gridvals, a1prime_gridvals, a1_gridvals, a2_gridvals, bothz_gridvals, e_gridvals, ReturnFnParamsVec, Level)
+function Fmatrix = CreateReturnFnMatrix_ExpAsset_UDisc(ReturnFn, n_d, n_a1, n_a2, n_bothz, n_e, d_gridvals, a1prime_gridvals, a1_gridvals, a2_gridvals, bothz_gridvals, e_gridvals, ReturnFnParamsVec, Level, AllowSingleton)
+if nargin < 15 || isempty(AllowSingleton); AllowSingleton = false; end
 
 ReturnFnParamsCell = num2cell(ReturnFnParamsVec)';
 GridParamsCell = {};
@@ -46,6 +47,18 @@ if sum(n_e) > 0
     for i = 1:size(e_gridvals, 2)
         GridParamsCell{end+1} = shiftdim(e_gridvals(:, i), -5);
     end
+end
+
+if AllowSingleton && Level == 1
+    [Fmatrix, was_unexp] = vfi_arrayfun_broadcast(ReturnFn, GridParamsCell{:}, ReturnFnParamsCell{:});
+    if ~was_unexp
+        N_d_eff   = 1; if sum(n_d) > 0;   N_d_eff   = N_d;   end
+        N_a1p_eff = 1; if sum(n_a1) > 0;  N_a1p_eff = N_a1p; end
+        N_a1_eff  = 1; if sum(n_a1) > 0;  N_a1_eff  = N_a1;  end
+        N_a2_eff  = 1; if sum(n_a2) > 0;  N_a2_eff  = N_a2;  end
+        Fmatrix = reshape(Fmatrix, [N_d_eff, N_a1p_eff, N_a1_eff, N_a2_eff, N_bothz, N_e]);
+    end
+    return;
 end
 
 Fmatrix = vfi_arrayfun(ReturnFn, GridParamsCell{:}, ReturnFnParamsCell{:});
