@@ -247,11 +247,22 @@ elseif vfoptions.lowmemory == 0
                 free_vram     = double(g_dev.AvailableMemory);
                 reserve_bytes = 16.0 * double(Dims.N_a) * double(Dims.N_bothz) * double(Dims.N_e) * double(N_j + 2);
                 usable_vram   = max(256.0e6, free_vram - reserve_bytes);
-                vec_elem_cap  = min(1.5e9, floor(0.85 * usable_vram / 24.0));
-                budget_elems  = min(vec_elem_cap, floor(0.70 * usable_vram / 24.0));
+                vec_elem_cap  = min(8.5e8, floor(0.85 * usable_vram / 32.0));
+                budget_elems  = min(vec_elem_cap, floor(0.75 * usable_vram / 80.0));
                 bz_max        = max(1, min(Dims.N_bothz, floor(budget_elems / max(1.0, Dims.slice_elems_1z))));
-                n_chunks      = ceil(Dims.N_bothz / bz_max);
-                B_z_chunk     = ceil(Dims.N_bothz / n_chunks);
+                B_z_chunk     = 1;
+                for bz_cand = bz_max:-1:1
+                    if (bz_cand + mod(Dims.N_bothz, bz_cand)) <= bz_max
+                        n_chunks = ceil(Dims.N_bothz / bz_cand);
+                        bz_bal   = ceil(Dims.N_bothz / n_chunks);
+                        if (bz_bal + mod(Dims.N_bothz, bz_bal)) <= bz_max
+                            B_z_chunk = bz_bal;
+                        else
+                            B_z_chunk = bz_cand;
+                        end
+                        break;
+                    end
+                end
             end
         else
             % Host CPU fallback cap (256 MB ReturnMatrix per chunk when non-pooled loops execute)

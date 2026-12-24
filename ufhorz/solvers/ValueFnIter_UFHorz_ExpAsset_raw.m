@@ -53,7 +53,8 @@ is_vec_ret     = vfi_is_vectorized_fn(ReturnFn, ~isa(V, 'gpuArray'));
 [unwrapped_fh, can_pool_fn] = vfi_unwrap_fn_for_worker(ReturnFn);
 use_pool       = pool_st.active && pool_st.ncores > 1 && can_pool_fn && (N_a1 * N_bothz > 1) && ~ez_flag && qh_mode == 0 && e_mode == 0;
 use_cpu_tile   = ~use_pool && ~isa(V, 'gpuArray') && is_vec_ret && ~ez_flag && qh_mode == 0 && e_mode == 0 && (Dims.slice_elems_1z > 4194304);
-use_compact_ev = ~ez_flag && (qh_mode ~= 2);
+use_compact_ev  = ~ez_flag && (qh_mode ~= 2);
+keep_ev_compact = use_pool || use_cpu_tile;
 
 if use_pool || use_cpu_tile
     spec_bz_one = ones(1, length(Dims.n_bothz));
@@ -192,7 +193,7 @@ for j = N_j:-1:1
                 j_ps = min(j, size(vfoptions.pi_semiz_az, 6));
                 d_ps = min(d_outer_c, size(vfoptions.pi_semiz_az, 5));
                 DiscountedEV = precalc_ev_az_exp_local(EVpre_flat, df, pi_z_J(:, :, j_pz), ...
-                    vfoptions.pi_semiz_az(:, :, :, :, d_ps, j_ps), ExpAsset_J, Dims, use_compact_ev);
+                    vfoptions.pi_semiz_az(:, :, :, :, d_ps, j_ps), ExpAsset_J, Dims, keep_ev_compact);
             else
                 if has_cont && has_bothz
                     if has_semiz
@@ -207,7 +208,7 @@ for j = N_j:-1:1
                 else
                     pi_bz = 1;
                 end
-                DiscountedEV = precalc_ev_local(EVpre_flat, df, pi_bz, N_e_interp, ExpAsset_J, Dims, vfoptions, j, WG_j, use_compact_ev);
+                DiscountedEV = precalc_ev_local(EVpre_flat, df, pi_bz, N_e_interp, ExpAsset_J, Dims, vfoptions, j, WG_j, keep_ev_compact);
             end
         end
 
@@ -295,53 +296,69 @@ for j = N_j:-1:1
                 end
 
                 if use_compact_ev
-                    % Factored-d1 implicit-broadcast path (RM -> EV_slice -> entireRHS -> max)
+                    % Warp-coalesced leading [N_d_inner * N_a1] implicit-broadcast path (zero leading unit/sub-warp dims)
                     RM = CreateReturnFnMatrix_ExpAsset_UDisc(ReturnFn, Dims.special_n_d, n_a1, n_a2, spec_n_bz, spec_n_e, d_val, a1_gridvals, a1_gridvals, a2_gridvals, bz_val, e_val, ReturnFnParamsVec, 1, true);
                     rm_sz = ones(1, 6);
                     raw_sz = size(RM);
                     rm_sz(1:min(6, numel(raw_sz))) = raw_sz(1:min(6, numel(raw_sz)));
-                    if rm_sz(1) == N_d_inner
-                        n_d1_rm = N_d1_eff; n_d2_rm = N_d2_eff;
-                    else
-                        n_d1_rm = 1;        n_d2_rm = 1;
-                    end
-                    RM = reshape(RM, [n_d1_rm, n_d2_rm, rm_sz(2), rm_sz(3), rm_sz(4), rm_sz(5), rm_sz(6)]);
 
-                    if has_cont
-                        if z_mode == 0 && (e_mode == 0 || N_e_interp == 1)
-                            EV_slice = DiscountedEV;
+                    if (rm_sz(1) == N_d_inner) && (rm_sz(2) == N_a1)
+                        RM = reshape(RM, [N_d_inner * N_a1, rm_sz(3), rm_sz(4), rm_sz(5), rm_sz(6)]);
+                        if has_cont
+                            if z_mode == 0 && (e_mode == 0 || N_e_interp == 1)
+                                EV_slice = reshape(DiscountedEV, [N_d_inner * N_a1, 1, N_a2, N_z_slice, N_e_interp]);
+                            else
+                                EV_slice = reshape(DiscountedEV(:, :, :, :, z_idx, e_ev_idx), [N_d_inner * N_a1, 1, N_a2, N_z_slice, numel(e_ev_idx)]);
+                            end
+                            if beta0 == 1
+                                entireRHS = RM + EV_slice;
+                            else
+                                entireRHS = RM + beta0 * EV_slice;
+                            end
+                            clear RM EV_slice;
                         else
-                            EV_slice = DiscountedEV(:, :, :, :, z_idx, e_ev_idx);
+                            entireRHS = RM;
+                            clear RM;
                         end
-                        EV_slice = reshape(EV_slice, [1, size(EV_slice, 2), N_a1, 1, size(EV_slice, 4), N_z_slice, size(EV_slice, 6)]);
-                        if beta0 == 1
-                            entireRHS = RM + EV_slice;
-                        else
+                        rhs_sz = ones(1, 5);
+                        raw_rhs_sz = size(entireRHS);
+                        rhs_sz(1:min(5, numel(raw_rhs_sz))) = raw_rhs_sz(1:min(5, numel(raw_rhs_sz)));
+                        [v_tmp, p_tmp] = max(entireRHS, [], 1);
+                        clear entireRHS;
+                        if (rhs_sz(2) ~= N_a1) || (rhs_sz(3) ~= N_a2) || (rhs_sz(4) ~= N_z_slice) || (rhs_sz(5) ~= N_e_slice)
+                            z_pad = vfi_gpu(zeros(1, N_a1, N_a2, N_z_slice, N_e_slice));
+                            v_tmp = v_tmp + z_pad;
+                            p_tmp = p_tmp + z_pad;
+                        end
+                    else
+                        RM = reshape(RM, [rm_sz(1), rm_sz(2), rm_sz(3), rm_sz(4), rm_sz(5), rm_sz(6)]);
+                        if has_cont
+                            if z_mode == 0 && (e_mode == 0 || N_e_interp == 1)
+                                EV_slice = DiscountedEV;
+                            else
+                                EV_slice = DiscountedEV(:, :, :, :, z_idx, e_ev_idx);
+                            end
                             entireRHS = RM + beta0 * EV_slice;
+                            clear RM EV_slice;
+                        else
+                            entireRHS = RM;
+                            clear RM;
                         end
-                        clear RM EV_slice;
-                    else
-                        entireRHS = RM;
-                        clear RM;
-                    end
-
-                    rhs_sz = ones(1, 7);
-                    raw_rhs_sz = size(entireRHS);
-                    rhs_sz(1:min(7, numel(raw_rhs_sz))) = raw_rhs_sz(1:min(7, numel(raw_rhs_sz)));
-                    [v_tmp, p_tmp] = max(reshape(entireRHS, [rhs_sz(1) * rhs_sz(2) * rhs_sz(3), rhs_sz(4), rhs_sz(5), rhs_sz(6), rhs_sz(7)]), [], 1);
-                    clear entireRHS;
-
-                    if (rhs_sz(1) ~= N_d1_eff) || (rhs_sz(2) ~= N_d2_eff) || (rhs_sz(3) ~= N_a1)
-                        c1    = rem(p_tmp - 1, rhs_sz(1)) + 1;
-                        rem23 = floor((p_tmp - 1) / rhs_sz(1));
-                        c2    = rem(rem23, rhs_sz(2)) + 1;
-                        c3    = floor(rem23 / rhs_sz(2)) + 1;
-                        p_tmp = c1 + N_d1_eff * (c2 - 1) + N_d_inner * (c3 - 1);
-                    end
-                    if (rhs_sz(4) ~= N_a1) || (rhs_sz(5) ~= N_a2) || (rhs_sz(6) ~= N_z_slice) || (rhs_sz(7) ~= N_e_slice)
-                        z_pad = vfi_gpu(zeros(1, N_a1, N_a2, N_z_slice, N_e_slice));
-                        v_tmp = v_tmp + z_pad;
-                        p_tmp = p_tmp + z_pad;
+                        rhs_sz = ones(1, 6);
+                        raw_rhs_sz = size(entireRHS);
+                        rhs_sz(1:min(6, numel(raw_rhs_sz))) = raw_rhs_sz(1:min(6, numel(raw_rhs_sz)));
+                        [v_tmp, p_tmp] = max(reshape(entireRHS, [rhs_sz(1) * rhs_sz(2), rhs_sz(3), rhs_sz(4), rhs_sz(5), rhs_sz(6)]), [], 1);
+                        clear entireRHS;
+                        if (rhs_sz(1) ~= N_d_inner) || (rhs_sz(2) ~= N_a1)
+                            c1    = rem(p_tmp - 1, rhs_sz(1)) + 1;
+                            c2    = floor((p_tmp - 1) / rhs_sz(1)) + 1;
+                            p_tmp = c1 + N_d_inner * (c2 - 1);
+                        end
+                        if (rhs_sz(3) ~= N_a1) || (rhs_sz(4) ~= N_a2) || (rhs_sz(5) ~= N_z_slice) || (rhs_sz(6) ~= N_e_slice)
+                            z_pad = vfi_gpu(zeros(1, N_a1, N_a2, N_z_slice, N_e_slice));
+                            v_tmp = v_tmp + z_pad;
+                            p_tmp = p_tmp + z_pad;
+                        end
                     end
                     v_tmp = reshape(v_tmp, [1, N_a, N_z_slice, N_e_slice]);
                     p_tmp = reshape(p_tmp, [1, N_a, N_z_slice, N_e_slice]);
