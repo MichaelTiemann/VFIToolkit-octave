@@ -52,7 +52,7 @@ has_pi_az      = isfield(vfoptions, 'pi_semiz_az') && ~isempty(vfoptions.pi_semi
 is_vec_ret     = vfi_is_vectorized_fn(ReturnFn, ~isa(V, 'gpuArray'));
 [unwrapped_fh, can_pool_fn] = vfi_unwrap_fn_for_worker(ReturnFn);
 use_pool       = pool_st.active && pool_st.ncores > 1 && can_pool_fn && (N_a1 * N_bothz > 1) && ~ez_flag && qh_mode == 0 && e_mode == 0;
-use_cpu_tile   = ~use_pool && ~isa(V, 'gpuArray') && is_vec_ret && ~ez_flag && qh_mode == 0 && e_mode == 0 && (Dims.slice_elems_1z > 4194304);
+use_cpu_tile   = ~use_pool && (exist('OCTAVE_VERSION', 'builtin') ~= 0) && ~isa(V, 'gpuArray') && is_vec_ret && ~ez_flag && qh_mode == 0 && e_mode == 0 && (Dims.slice_elems_1z > 4194304);
 use_compact_ev  = ~ez_flag && (qh_mode ~= 2);
 keep_ev_compact = use_pool || use_cpu_tile;
 allow_singleton_mode = 1;
