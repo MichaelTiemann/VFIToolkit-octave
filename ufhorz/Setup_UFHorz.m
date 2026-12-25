@@ -279,11 +279,7 @@ elseif vfoptions.lowmemory == 0
     end
     IterStrategy = 'Chunk_bothz';
 elseif vfoptions.lowmemory == 1
-    is_cuda_lm1 = (exist('OCTAVE_VERSION', 'builtin') == 0) && ~ismac() ...
-        && ~isappdata(0, 'VFI_FORCE_CPU') ...
-        && (isa(d_gridvals, 'gpuArray') || isa(z_gridvals_J, 'gpuArray') ...
-            || (exist('gpuDeviceCount', 'file') ~= 0 && gpuDeviceCount > 0));
-    if is_cuda_lm1 && (Dims.slice_elems_1z >= 5e7)
+    if Dims.slice_elems_1z >= 5e7
         if Dims.has_e; IterStrategy = 'Loop_bothz_e';
         else;          IterStrategy = 'Loop_bothz'; end
     elseif Dims.has_e; IterStrategy = 'Loop_e';
