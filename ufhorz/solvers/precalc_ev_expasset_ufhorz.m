@@ -1,5 +1,6 @@
 % Shared verified continuation-value builder extracted verbatim from ValueFnIter_UFHorz_ExpAsset_raw.m
-function DiscountedEV = precalc_ev_expasset_ufhorz(EVpre_flat, df, pi_bz, N_e_interp, ExpAsset_J, Dims, vfoptions, j, WG_j)
+function DiscountedEV = precalc_ev_expasset_ufhorz(EVpre_flat, df, pi_bz, N_e_interp, ExpAsset_J, Dims, vfoptions, j, WG_j, keep_compact_d1)
+if nargin < 10 || isempty(keep_compact_d1); keep_compact_d1 = false; end
 N_a1 = Dims.N_a1; N_a2 = Dims.N_a2; N_bothz = Dims.N_bothz; N_semiz = Dims.N_semiz;
 N_d1 = Dims.N_d1; N_d2 = Dims.N_d2; N_d_inner = Dims.N_d_inner; n_a2 = Dims.n_a2;
 
@@ -8,27 +9,37 @@ a2p_weight_base = ExpAsset_J.a2primeProbs;
 
 if ~isempty(EVpre_flat)
     EV_val = reshape(EVpre_flat, [N_a1*N_a2, N_bothz]);
-    % Fast BLAS DGEMM expectation before linear interpolation when standard prefs & z-independent aprimeFn
+    % Fast BLAS DGEMM expectation + native implicit-broadcast linear interpolation (zero repelem/repmat)
     if ~Dims.ez_flag && (Dims.exp_flag == 0 || Dims.exp_flag == 1) && length(n_a2) == 1 && max(size(a2p_idx_base, 3), 1) == 1
         EVinf = (EV_val == -Inf);
-        EV_clean = EV_val;
-        EV_clean(EVinf) = 0;
-        EV_z = EV_clean * pi_bz';
-        if any(EVinf(:))
+        has_inf = any(EVinf(:));
+        if has_inf
+            EV_clean = EV_val;
+            EV_clean(EVinf) = 0;
+            EV_z = EV_clean * pi_bz';
             EV_z(EVinf * (pi_bz' > 0) > 0) = -Inf;
+        else
+            EV_z = EV_val * pi_bz';
         end
         N_d_exp  = size(a2p_idx_base, 1);
         N_a2_exp = size(a2p_idx_base, 2);
-        a1_base  = repelem(vfi_gpu(1:1:N_a1)', N_d_exp, N_a2_exp);
-        idx_lo   = a1_base + N_a1 * repmat(a2p_idx_base - 1, N_a1, 1);
-        idx_hi   = a1_base + N_a1 * repmat(a2p_idx_base,     N_a1, 1);
-        Vlower   = reshape(EV_z(idx_lo(:), :), [N_d_exp*N_a1, N_a2_exp, N_bothz]);
-        Vupper   = reshape(EV_z(idx_hi(:), :), [N_d_exp*N_a1, N_a2_exp, N_bothz]);
-        prob_exp = repmat(a2p_weight_base, N_a1, 1, N_bothz);
-        prob_exp(Vlower == Vupper) = 0;
-        EV_u = prob_exp .* Vlower + (1 - prob_exp) .* Vupper;
-        EV_u(prob_exp == 0) = Vupper(prob_exp == 0);
-        EV_u(prob_exp == 1) = Vlower(prob_exp == 1);
+        a1_row   = reshape(vfi_gpu(1:1:N_a1), [1, N_a1, 1]);
+        idx_lo   = a1_row + N_a1 * reshape(a2p_idx_base - 1, [N_d_exp, 1, N_a2_exp]);
+        idx_hi   = a1_row + N_a1 * reshape(a2p_idx_base,     [N_d_exp, 1, N_a2_exp]);
+        Vlower   = reshape(EV_z(idx_lo(:), :), [N_d_exp, N_a1, N_a2_exp, N_bothz]);
+        Vupper   = reshape(EV_z(idx_hi(:), :), [N_d_exp, N_a1, N_a2_exp, N_bothz]);
+        prob_w   = reshape(a2p_weight_base,    [N_d_exp, 1,    N_a2_exp, 1]);
+        if ~any(isinf(EV_z(:)))
+            EV_u = prob_w .* Vlower + (1 - prob_w) .* Vupper;
+        else
+            c_lo = prob_w .* Vlower;
+            c_hi = (1 - prob_w) .* Vupper;
+            c_lo(repmat(prob_w == 0, [1, N_a1, 1, N_bothz])) = 0;
+            c_hi(repmat(prob_w == 1, [1, N_a1, 1, N_bothz])) = 0;
+            EV_u = c_lo + c_hi;
+            same_v = (Vlower == Vupper);
+            if any(same_v(:)); EV_u(same_v) = Vupper(same_v); end
+        end
         EV_raw = reshape(EV_u, [N_d_exp, N_a1, 1, N_a2_exp, N_bothz, N_e_interp]);
     else
         EV_raw = interp_expasset_local(EV_val, a2p_idx_base, a2p_weight_base, pi_bz, N_e_interp, Dims, vfoptions);
@@ -41,6 +52,10 @@ if ~Dims.ez_flag
     EV_coarse = EV_raw;
     N_d_exp  = size(EV_coarse, 1);
     N_a2_exp = size(EV_coarse, 4);
+    if keep_compact_d1
+        DiscountedEV = df * reshape(EV_coarse, [1, N_d_exp, N_a1, N_a2_exp, N_bothz, N_e_interp]);
+        return;
+    end
     if N_d_exp == 1 && N_d2 > 1;   EV_coarse = repmat(EV_coarse, [N_d2, 1, 1, 1, 1, 1]); end
     if N_a2_exp == 1 && N_a2 > 1;  EV_coarse = repmat(EV_coarse, [1, 1, 1, N_a2, 1, 1]); end
     if N_d1 > 1;                   EV_coarse = repelem(EV_coarse, N_d1, 1, 1, 1, 1, 1);  end

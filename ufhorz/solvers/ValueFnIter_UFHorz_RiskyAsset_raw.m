@@ -43,12 +43,9 @@ end
 V      = vfi_gpu(zeros(N_a, N_bothz, N_e, N_j));
 Policy = vfi_gpu(zeros(1, N_a, N_bothz, N_e, N_j));
 
-aind_SL  = reshape(vfi_gpu(0:1:N_a-1),       [1, N_a, 1, 1]);
-bzind_SL = reshape(vfi_gpu(0:1:N_z_slice-1), [1, 1, N_z_slice, 1]);
-eind_SL  = reshape(vfi_gpu(0:1:N_e_slice-1), [1, 1, 1, N_e_slice]);
-
-d1_state_off = (N_d3 * N_a1) * (aind_SL + N_a * bzind_SL + (N_a * N_z_slice) * eind_SL);
-d2_bz_off    = (N_d3 * N_a1) * bzind_SL;
+aind_SL       = reshape(vfi_gpu(0:1:N_a-1),       [1, N_a, 1, 1]);
+bzind_SL_full = reshape(vfi_gpu(0:1:N_z_slice-1), [1, 1, N_z_slice, 1]);
+eind_SL       = reshape(vfi_gpu(0:1:N_e_slice-1), [1, 1, 1, N_e_slice]);
 
 if N_d_outer > 1
     V_fordouter = vfi_gpu(zeros(N_a, N_bothz, N_e, N_d_outer));
@@ -155,10 +152,17 @@ for j = N_j:-1:1
             elseif z_mode == 1
                 z_idx = (z_c-1)*N_semiz + (1:N_semiz);
                 bz_val = get_grid_slice_local(Grids.bothz_gridvals_J, z_idx, j, has_bothz);
+            elseif z_mode == 3
+                z_idx = ((z_c - 1) * Dims.z_batch_size + 1) : min(N_bothz, z_c * Dims.z_batch_size);
+                bz_val = get_grid_slice_local(Grids.bothz_gridvals_J, z_idx, j, has_bothz);
             else
                 z_idx = z_c;
                 bz_val = get_grid_slice_local(Grids.bothz_gridvals_J, z_c, j, has_bothz);
             end
+            N_z_slice    = numel(z_idx);
+            bzind_SL     = bzind_SL_full(1, 1, 1:N_z_slice, 1);
+            d1_state_off = (N_d3 * N_a1) * (aind_SL + N_a * bzind_SL + (N_a * N_z_slice) * eind_SL);
+            d2_bz_off    = (N_d3 * N_a1) * bzind_SL;
 
             for e_c = 1:N_e_iter
                 if e_mode == 0
@@ -195,7 +199,7 @@ for j = N_j:-1:1
                         temp5 = isfinite(entireRHS) & (entireRHS ~= 0);
                         entireRHS(temp5) = entireRHS(temp5).^Dims.ezc7(j);
                         entireRHS(entireRHS == 0) = -Inf;
-                        d2_offset_z = (z_c - 1) * (N_d3 * N_a1 * N_z_slice);
+                        d2_offset_z = (z_idx(1) - 1) * (N_d3 * N_a1);
                     else
                         entireRHS = Dims.ezc9 * ezc1_j * RM_onlyd3;
                         entireRHS(isinf(RM_onlyd3)) = -Inf;
@@ -217,7 +221,7 @@ for j = N_j:-1:1
                         else
                             entireRHS = RM_onlyd3 + beta0 * DiscountedEV_onlyd3(:, :, z_idx, 1);
                         end
-                        d2_offset_z = (z_c - 1) * (N_d3 * N_a1 * N_z_slice);
+                        d2_offset_z = (z_idx(1) - 1) * (N_d3 * N_a1);
                     else
                         entireRHS = RM_onlyd3;
                     end

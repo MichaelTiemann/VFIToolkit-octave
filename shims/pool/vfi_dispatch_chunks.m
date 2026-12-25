@@ -29,6 +29,7 @@ end
 
 func = worker_fn_name;
 is_vectorized = true;
+vec_names = vfi_vectorized_registry('get'); %#ok<NASGU>
 
 % Dispatch in waves of at most ncores tasks so worker IDs never exceed 1..ncores
 for batch_start = 1:ncores:K
@@ -49,7 +50,7 @@ for batch_start = 1:ncores:K
         if ~isempty(stat(in_file));  delete(in_file);  end
         if ~isempty(stat(out_file)); delete(out_file); end
 
-        save('-binary', temp_in, 'func', 'args', 'is_vectorized', 'num_outs');
+        save('-binary', temp_in, 'func', 'args', 'is_vectorized', 'num_outs', 'vec_names');
         rename(temp_in, in_file);
     end
 

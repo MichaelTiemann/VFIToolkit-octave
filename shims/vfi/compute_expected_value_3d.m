@@ -21,19 +21,31 @@ z_offset  = reshape((0:N_z-1) * (N_a1 * N_a2), [1, 1, N_z]);
 base_low  = N_a1 * (a2primeIndex - 1) + z_offset; % [N_d2, N_a2, N_z]
 base_high = base_low + N_a1;                      % [N_d2, N_a2, N_z]
 
-% Expand across a1' = 1:N_a1: [N_d2, N_a1, N_a2, N_z] -> [N_d2*N_a1, N_a2, N_z]
+% Expand across a1' = 1:N_a1 via native implicit expansion (zero bsxfun / zero probs_4d allocation)
 a1_vec   = reshape(1:N_a1, [1, N_a1, 1, 1]);
-idx_low  = reshape(bsxfun(@plus, reshape(base_low,  [N_d2, 1, N_a2, N_z]), a1_vec), [N_d2 * N_a1, N_a2, N_z]);
-idx_high = reshape(bsxfun(@plus, reshape(base_high, [N_d2, 1, N_a2, N_z]), a1_vec), [N_d2 * N_a1, N_a2, N_z]);
+idx_low  = reshape(reshape(base_low,  [N_d2, 1, N_a2, N_z]) + a1_vec, [N_d2 * N_a1, N_a2, N_z]);
+idx_high = reshape(reshape(base_high, [N_d2, 1, N_a2, N_z]) + a1_vec, [N_d2 * N_a1, N_a2, N_z]);
 
-Vlower = EV_state(idx_low);
-Vupper = EV_state(idx_high);
+Vlower = reshape(EV_state(idx_low),  [N_d2, N_a1, N_a2, N_z]);
+Vupper = reshape(EV_state(idx_high), [N_d2, N_a1, N_a2, N_z]);
+prob_w = reshape(a2primeProbs,       [N_d2, 1,    N_a2, N_z]);
 
-probs_4d = bsxfun(@times, reshape(a2primeProbs, [N_d2, 1, N_a2, N_z]), ones(1, N_a1, 1, 1));
-probs_3d = reshape(probs_4d, [N_d2 * N_a1, N_a2, N_z]);
-probs_3d(Vlower == Vupper) = 0;
-
-EV = probs_3d .* Vlower + (1 - probs_3d) .* Vupper;
+if ~any(isinf(EV_state(:)))
+    EV_interp = prob_w .* Vlower + (1 - prob_w) .* Vupper;
+else
+    c_lo = prob_w .* Vlower;
+    c_hi = (1 - prob_w) .* Vupper;
+    z_lo = (prob_w == 0) .* ones(1, N_a1, 1, 1);
+    z_hi = (prob_w == 1) .* ones(1, N_a1, 1, 1);
+    c_lo(z_lo > 0) = 0;
+    c_hi(z_hi > 0) = 0;
+    EV_interp = c_lo + c_hi;
+    same_v = (Vlower == Vupper);
+    if any(same_v(:))
+        EV_interp(same_v) = Vupper(same_v);
+    end
+end
+EV = reshape(EV_interp, [N_d2 * N_a1, N_a2, N_z]);
 
 
 end

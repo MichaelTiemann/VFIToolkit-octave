@@ -60,18 +60,18 @@ a1p_offsets_base = vfi_gpu(0:1:n_a1_c);
 d2_off_L2  = reshape(repelem(vfi_gpu(1:1:N_d2)', N_d1, 1), [N_d_inner, 1, 1, 1, 1, 1, 1, 1]);
 a2p_off_L2 = reshape(vfi_gpu(0:1:n_a2_c-1),                [1, 1, n_a2_c, 1, 1, 1, 1, 1]);
 exp_off_L2 = reshape(vfi_gpu(0:1:N_exp-1),                 [1, 1, 1, 1, 1, N_exp, 1, 1]);
-bz_off_L2  = reshape(vfi_gpu(0:1:N_z_slice-1),             [1, 1, 1, 1, 1, 1, N_z_slice, 1]);
-e_off_L2   = reshape(vfi_gpu(0:1:N_e_SL_interp-1),         [1, 1, 1, 1, 1, 1, 1, N_e_SL_interp]);
+bz_off_L2_full = reshape(vfi_gpu(0:1:N_z_slice-1),         [1, 1, 1, 1, 1, 1, N_z_slice, 1]);
+e_off_L2       = reshape(vfi_gpu(0:1:N_e_SL_interp-1),     [1, 1, 1, 1, 1, 1, 1, N_e_SL_interp]);
 
 S_le1 = N_d_inner;
 S_le2 = N_d_inner * n_a2_c;
-le_state_off = reshape(vfi_gpu(0:1:(n_a2_c * N_exp * N_z_slice * N_e_slice - 1)), [1, 1, n_a2_c, N_exp, N_z_slice, N_e_slice]);
+le_state_base = vfi_gpu(0:1:(n_a2_c * N_exp * N_z_slice * N_e_slice - 1));
 
 if qh_mode == 2
-    exp_ind_soph = reshape(vfi_gpu(0:1:N_exp-1),         [1, 1, 1, N_exp, 1, 1]);
-    bz_ind_soph  = reshape(vfi_gpu(0:1:N_z_slice-1),     [1, 1, 1, 1, N_z_slice, 1]);
-    e_ind_soph   = reshape(vfi_gpu(0:1:N_e_SL_interp-1), [1, 1, 1, 1, 1, N_e_SL_interp]);
-    ev_soph_off  = (N_d2 * N_a1)*exp_ind_soph + (N_d2 * N_a1 * N_exp)*bz_ind_soph + (N_d2 * N_a1 * N_exp * N_bothz)*e_ind_soph;
+    exp_ind_soph     = reshape(vfi_gpu(0:1:N_exp-1),         [1, 1, 1, N_exp, 1, 1]);
+    bz_ind_soph_full = reshape(vfi_gpu(0:1:N_z_slice-1),     [1, 1, 1, 1, N_z_slice, 1]);
+    e_ind_soph       = reshape(vfi_gpu(0:1:N_e_SL_interp-1), [1, 1, 1, 1, 1, N_e_SL_interp]);
+    ev_soph_off_full = (N_d2 * N_a1)*exp_ind_soph + (N_d2 * N_a1 * N_exp)*bz_ind_soph_full + (N_d2 * N_a1 * N_exp * N_bothz)*e_ind_soph;
 end
 
 if N_d_outer > 1
@@ -191,9 +191,18 @@ for j = N_j:-1:1
             elseif z_mode == 1
                 z_idx = (z_c-1)*N_semiz + (1:N_semiz);
                 bz_val = get_grid_slice_local(Grids.bothz_gridvals_J, z_idx, j, has_bothz);
+            elseif z_mode == 3
+                z_idx = ((z_c - 1) * Dims.z_batch_size + 1) : min(N_bothz, z_c * Dims.z_batch_size);
+                bz_val = get_grid_slice_local(Grids.bothz_gridvals_J, z_idx, j, has_bothz);
             else
                 z_idx = z_c;
                 bz_val = get_grid_slice_local(Grids.bothz_gridvals_J, z_c, j, has_bothz);
+            end
+            N_z_slice    = numel(z_idx);
+            bz_off_L2    = bz_off_L2_full(1, 1, 1, 1, 1, 1, 1:N_z_slice, 1);
+            le_state_off = reshape(le_state_base(1:(n_a2_c * N_exp * N_z_slice * N_e_slice)), [1, 1, n_a2_c, N_exp, N_z_slice, N_e_slice]);
+            if qh_mode == 2
+                ev_soph_off = ev_soph_off_full(:, :, :, :, 1:N_z_slice, :);
             end
 
             for e_c = 1:N_e_iter
@@ -226,7 +235,7 @@ for j = N_j:-1:1
                         temp5 = isfinite(RHS_L1) & (RHS_L1 ~= 0);
                         RHS_L1(temp5) = RHS_L1(temp5).^Dims.ezc7(j);
                         RHS_L1(RHS_L1 == 0) = -Inf;
-                        ev_flat_offset = (z_c - 1)*(N_d2*n_a1_c*n_a2_c*N_exp*N_z_slice) + (e_ev_idx(1) - 1)*(N_d2*n_a1_c*n_a2_c*N_exp*N_bothz);
+                        ev_flat_offset = (z_idx(1) - 1)*(N_d2*n_a1_c*n_a2_c*N_exp) + (e_ev_idx(1) - 1)*(N_d2*n_a1_c*n_a2_c*N_exp*N_bothz);
                     else
                         RHS_L1 = RM_L1;
                         RHS_L1(becareful1) = (ezc1_j * temp2_L1(becareful1)).^Dims.ezc7(j);
@@ -238,7 +247,7 @@ for j = N_j:-1:1
                     else
                         RHS_L1 = RM_L1 + beta0 * DiscountedEV(:, :, :, :, :, :, z_idx, e_ev_idx);
                     end
-                    ev_flat_offset = (z_c - 1)*(N_d2*n_a1_c*n_a2_c*N_exp*N_z_slice) + (e_ev_idx(1) - 1)*(N_d2*n_a1_c*n_a2_c*N_exp*N_bothz);
+                    ev_flat_offset = (z_idx(1) - 1)*(N_d2*n_a1_c*n_a2_c*N_exp) + (e_ev_idx(1) - 1)*(N_d2*n_a1_c*n_a2_c*N_exp*N_bothz);
                 else
                     RHS_L1 = RM_L1;
                 end

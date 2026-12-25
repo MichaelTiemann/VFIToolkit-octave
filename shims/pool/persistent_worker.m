@@ -54,7 +54,14 @@ while true
         loaded_ok = false;
         for retry = 1:10
             try
-                load('-binary', in_file, 'func', 'args', 'is_vectorized', 'num_outs');
+                S_task = load('-binary', in_file);
+                func = S_task.func;
+                args = S_task.args;
+                is_vectorized = S_task.is_vectorized;
+                num_outs = S_task.num_outs;
+                if isfield(S_task, 'vec_names')
+                    vfi_vectorized_registry('set', S_task.vec_names);
+                end
                 loaded_ok = true;
                 break;
             catch
