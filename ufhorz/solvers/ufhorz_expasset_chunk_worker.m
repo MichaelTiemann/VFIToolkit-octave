@@ -24,7 +24,7 @@ if nargin <= 12
         end
     elseif isempty(cached_id) || cached_id ~= ctx_id
         S = load('-binary', ctx_file);
-        if isfield(S, 'vec_names') && ~isempty(S.vec_names)
+        if isfield(S, 'vec_names')
             vfi_vectorized_registry('set', S.vec_names);
         end
         if ischar(S.ReturnFn_fh)
