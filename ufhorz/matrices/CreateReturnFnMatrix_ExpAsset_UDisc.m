@@ -38,19 +38,37 @@ end
 
 % Combined Markov & Semi-Exogenous shocks (bothz)
 if sum(n_bothz) > 0
-    for i = 1:size(bothz_gridvals, 2)
-        GridParamsCell{end+1} = shiftdim(bothz_gridvals(:, i), -(4 - lead_shift));
+    if size(bothz_gridvals, 1) == 1
+        for i = 1:size(bothz_gridvals, 2)
+            GridParamsCell{end+1} = bothz_gridvals(1, i);
+        end
+    else
+        for i = 1:size(bothz_gridvals, 2)
+            GridParamsCell{end+1} = shiftdim(bothz_gridvals(:, i), -(4 - lead_shift));
+        end
     end
 end
 
 % i.i.d shocks (e)
 if sum(n_e) > 0
-    for i = 1:size(e_gridvals, 2)
-        GridParamsCell{end+1} = shiftdim(e_gridvals(:, i), -(5 - lead_shift));
+    if size(e_gridvals, 1) == 1
+        for i = 1:size(e_gridvals, 2)
+            GridParamsCell{end+1} = e_gridvals(1, i);
+        end
+    else
+        for i = 1:size(e_gridvals, 2)
+            GridParamsCell{end+1} = shiftdim(e_gridvals(:, i), -(5 - lead_shift));
+        end
     end
 end
 
-if AllowSingleton && Level == 1
+if AllowSingleton == 2 && Level == 1
+    Fmatrix = ReturnFn(GridParamsCell{:}, ReturnFnParamsCell{:});
+    if lead_shift == 1
+        Fmatrix = reshape(Fmatrix, [1, size(Fmatrix)]);
+    end
+    return;
+elseif AllowSingleton && Level == 1
     [Fmatrix, was_unexp] = vfi_arrayfun_broadcast(ReturnFn, GridParamsCell{:}, ReturnFnParamsCell{:});
     if was_unexp && lead_shift == 1
         Fmatrix = reshape(Fmatrix, [1, size(Fmatrix)]);

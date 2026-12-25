@@ -249,7 +249,11 @@ elseif vfoptions.lowmemory == 0
                 usable_vram   = max(256.0e6, free_vram - reserve_bytes);
                 vec_elem_cap  = min(8.5e8, floor(0.85 * usable_vram / 32.0));
                 budget_elems  = min(vec_elem_cap, floor(0.75 * usable_vram / 80.0));
-                bz_max        = max(1, min(Dims.N_bothz, floor(budget_elems / max(1.0, Dims.slice_elems_1z))));
+                if Dims.slice_elems_1z >= 5e7
+                    bz_max    = 1;
+                else
+                    bz_max    = max(1, min(Dims.N_bothz, floor(budget_elems / max(1.0, Dims.slice_elems_1z))));
+                end
                 B_z_chunk     = 1;
                 for bz_cand = bz_max:-1:1
                     if (bz_cand + mod(Dims.N_bothz, bz_cand)) <= bz_max
@@ -275,7 +279,14 @@ elseif vfoptions.lowmemory == 0
     end
     IterStrategy = 'Chunk_bothz';
 elseif vfoptions.lowmemory == 1
-    if Dims.has_e; IterStrategy = 'Loop_e';
+    is_cuda_lm1 = (exist('OCTAVE_VERSION', 'builtin') == 0) && ~ismac() ...
+        && ~isappdata(0, 'VFI_FORCE_CPU') ...
+        && (isa(d_gridvals, 'gpuArray') || isa(z_gridvals_J, 'gpuArray') ...
+            || (exist('gpuDeviceCount', 'file') ~= 0 && gpuDeviceCount > 0));
+    if is_cuda_lm1 && (Dims.slice_elems_1z >= 5e7)
+        if Dims.has_e; IterStrategy = 'Loop_bothz_e';
+        else;          IterStrategy = 'Loop_bothz'; end
+    elseif Dims.has_e; IterStrategy = 'Loop_e';
     elseif Dims.has_semiz && Dims.has_z; IterStrategy = 'Loop_z_parallel_semiz';
     else; IterStrategy = 'Loop_bothz'; end
 elseif vfoptions.lowmemory == 2

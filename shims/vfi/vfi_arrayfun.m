@@ -80,8 +80,12 @@ if has_gpu_in
         if n_tot <= 3.2e7
             fits_gpu_vec = true;
         else
-            g_dev   = gpuDevice();
-            vec_cap = min(8.5e8, floor(0.85 * double(g_dev.AvailableMemory) / 32.0));
+            persistent cached_gpu_cap
+            if isempty(cached_gpu_cap)
+                g_dev = gpuDevice();
+                cached_gpu_cap = min(8.5e8, floor(0.85 * double(g_dev.TotalMemory) / 32.0));
+            end
+            vec_cap = cached_gpu_cap;
             fits_gpu_vec = (n_tot <= vec_cap);
         end
     end

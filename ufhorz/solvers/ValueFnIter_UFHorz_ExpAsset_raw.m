@@ -55,6 +55,26 @@ use_pool       = pool_st.active && pool_st.ncores > 1 && can_pool_fn && (N_a1 * 
 use_cpu_tile   = ~use_pool && ~isa(V, 'gpuArray') && is_vec_ret && ~ez_flag && qh_mode == 0 && e_mode == 0 && (Dims.slice_elems_1z > 4194304);
 use_compact_ev  = ~ez_flag && (qh_mode ~= 2);
 keep_ev_compact = use_pool || use_cpu_tile;
+allow_singleton_mode = 1;
+if is_vec_ret && isa(ReturnFn, 'function_handle')
+    if isa(V, 'gpuArray')
+        persistent cached_exp_gpu_cap
+        if isempty(cached_exp_gpu_cap)
+            g_dev_exp = gpuDevice();
+            cached_exp_gpu_cap = min(8.5e8, floor(0.85 * double(g_dev_exp.TotalMemory) / 32.0));
+        end
+        if (Dims.slice_elems_1z * double(Dims.N_z_slice)) <= cached_exp_gpu_cap
+            allow_singleton_mode = 2;
+        end
+    else
+        allow_singleton_mode = 2;
+    end
+end
+clear_per_slice = (Dims.slice_elems_1z * double(Dims.N_z_slice)) > 2.5e8;
+use_cpu_bz_scalar = (z_mode == 2) && has_bothz && (sum(n_a2) > 0 || sum(n_a1) > 0);
+if use_cpu_bz_scalar
+    bothz_cpu_J = gather(Grids.bothz_gridvals_J);
+end
 
 if use_pool || use_cpu_tile
     spec_bz_one = ones(1, length(Dims.n_bothz));
@@ -277,7 +297,11 @@ for j = N_j:-1:1
                 bz_val  = get_grid_slice_local(Grids.bothz_gridvals_J, z_idx, j, has_bothz);
             else
                 z_idx = z_c;
-                bz_val = get_grid_slice_local(Grids.bothz_gridvals_J, z_c, j, has_bothz);
+                if use_cpu_bz_scalar
+                    bz_val = bothz_cpu_J(z_c, :, min(j, size(bothz_cpu_J, 3)));
+                else
+                    bz_val = get_grid_slice_local(Grids.bothz_gridvals_J, z_c, j, has_bothz);
+                end
             end
             N_z_slice = numel(z_idx);
             if qh_mode == 2
@@ -297,7 +321,7 @@ for j = N_j:-1:1
 
                 if use_compact_ev
                     % Warp-coalesced leading [N_d_inner * N_a1] implicit-broadcast path (zero leading unit/sub-warp dims)
-                    RM = CreateReturnFnMatrix_ExpAsset_UDisc(ReturnFn, Dims.special_n_d, n_a1, n_a2, spec_n_bz, spec_n_e, d_val, a1_gridvals, a1_gridvals, a2_gridvals, bz_val, e_val, ReturnFnParamsVec, 1, true);
+                    RM = CreateReturnFnMatrix_ExpAsset_UDisc(ReturnFn, Dims.special_n_d, n_a1, n_a2, spec_n_bz, spec_n_e, d_val, a1_gridvals, a1_gridvals, a2_gridvals, bz_val, e_val, ReturnFnParamsVec, 1, allow_singleton_mode);
                     rm_sz = ones(1, 6);
                     raw_sz = size(RM);
                     rm_sz(1:min(6, numel(raw_sz))) = raw_sz(1:min(6, numel(raw_sz)));
@@ -315,16 +339,16 @@ for j = N_j:-1:1
                             else
                                 entireRHS = RM + beta0 * EV_slice;
                             end
-                            clear RM EV_slice;
+                            if clear_per_slice; clear RM EV_slice; end
                         else
                             entireRHS = RM;
-                            clear RM;
+                            if clear_per_slice; clear RM; end
                         end
                         rhs_sz = ones(1, 5);
                         raw_rhs_sz = size(entireRHS);
                         rhs_sz(1:min(5, numel(raw_rhs_sz))) = raw_rhs_sz(1:min(5, numel(raw_rhs_sz)));
                         [v_tmp, p_tmp] = max(entireRHS, [], 1);
-                        clear entireRHS;
+                        if clear_per_slice; clear entireRHS; end
                         if (rhs_sz(2) ~= N_a1) || (rhs_sz(3) ~= N_a2) || (rhs_sz(4) ~= N_z_slice) || (rhs_sz(5) ~= N_e_slice)
                             z_pad = vfi_gpu(zeros(1, N_a1, N_a2, N_z_slice, N_e_slice));
                             v_tmp = v_tmp + z_pad;
@@ -428,17 +452,21 @@ for j = N_j:-1:1
                         Valt(:, z_idx, e_idx, j) = reshape(v_alt, [N_a, N_z_slice, N_e_slice]);
                     end
                 else
-                    d_in_idx = rem(p_tmp - 1, N_d_inner) + 1;
-                    a1p_idx  = ceil(p_tmp / N_d_inner);
-                    linear_p = d_in_idx + N_d_inner * (d_outer_c - 1) + (N_d_inner * N_d_outer) * (a1p_idx - 1);
-
                     V_fordouter(:, z_idx, e_idx, d_outer_c) = reshape(v_tmp, [N_a, N_z_slice, N_e_slice]);
-                    P_fordouter(:, z_idx, e_idx, d_outer_c) = reshape(linear_p, [N_a, N_z_slice, N_e_slice]);
+                    P_fordouter(:, z_idx, e_idx, d_outer_c) = reshape(p_tmp, [N_a, N_z_slice, N_e_slice]);
                     if qh_mode == 2
                         Valt_fordouter(:, z_idx, e_idx, d_outer_c) = reshape(v_alt, [N_a, N_z_slice, N_e_slice]);
                     end
                 end
             end
+        end
+        if ~clear_per_slice
+            clear RM EV_slice entireRHS;
+        end
+        if N_d_outer > 1
+            p_tmp = P_fordouter(:, :, :, d_outer_c);
+            P_fordouter(:, :, :, d_outer_c) = p_tmp + N_d_inner * (d_outer_c - 1) ...
+                + (N_d_inner * (N_d_outer - 1)) * floor((p_tmp - 1) / N_d_inner);
         end
     end
 
